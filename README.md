@@ -9,6 +9,8 @@
 - [SPEC-001](https://github.com/EziosWJ/canteen-wallet/issues/1) 是产品和技术要求的实施规格；[CONTEXT.md](./CONTEXT.md) 定义领域术语，[ADR-0001](./docs/adr/0001-mvp-architecture-and-money-model.md) 记录架构与资金模型。
 - [assets/ui/](./assets/ui/README.md) 保存用户提供的八张素材；[design/reference/](./design/reference/README.md) 保存登录、员工首页、核销页面视觉稿。页面稿及正式实现沿用其布局、层级和蓝绿视觉语言。
 - [web/](./web/README.md) 是 React、Vite、TypeScript 员工端，调用同源真实 API。CW-12 的静态交互页面稿仅用于审阅、含 Mock 数据，未纳入版本库。
+- [miniprogram/](./miniprogram/README.md) 是员工微信小程序，通过 `web-view` 打开员工 H5，附导入、扫码配置和真机验收步骤。
+- [firmware/esp32/](./firmware/esp32/README.md) 是 ESP32-S3 食堂终端固件（ESP-IDF v6.1），负责串口扫码、上报服务端、心跳、WiFi 配网、OLED/状态灯/语音反馈和就餐时段判断；接口约定见 [ESP32 接入文档](./docs/esp32-integration.md)。
 - `canteen-stored-value-system/` 和 `frontpage/` 是历史资料。新任务不依赖它们；正式视觉输入已经保存于上述目录。
 
 ## 构建
@@ -27,6 +29,8 @@ Vite 将 `/api` 代理到 `127.0.0.1:8080`；`CANTEEN_WEB_API_TARGET` 可改代�
 
 `CANTEEN_PUBLIC_ADDR`、`CANTEEN_INTERNAL_ADDR`、`CANTEEN_DB_PATH`、`CANTEEN_TIME_ZONE` 分别配置监听地址、数据库路径和餐次时区（默认 `Asia/Shanghai`）。服务启动时自动创建 SQLite 数据库，启用 WAL、外键和忙等待并执行尚未应用的迁移；已应用迁移不可修改。
 
+ESP32 终端固件独立使用 ESP-IDF v6.1 构建，目标芯片为 `esp32s3`；在已导出 ESP-IDF 环境的终端中执行 `task firmware:build`，或进入 `firmware/esp32/` 执行 `idf.py set-target esp32s3` 与 `idf.py build`。烧录和配网步骤见 [firmware/esp32/README.md](./firmware/esp32/README.md)。
+
 ## 已有接口与约束
 
 系统没有任何管理员时，后台页自动进入初始化页：`GET /api/bootstrap/status` 报告 `required`，`POST /api/bootstrap` 接收 `username`、`password`、`payment_code` 与 `self_service`，在单个事务内创建首位管理员并落定消费模式，返回可直接使用的 Bearer 会话和 `next_step`（`configure_meal_periods`）。一旦存在管理员，状态接口不再要求初始化，创建接口返回 409 `ALREADY_INITIALIZED`；并发或重复提交只会产生一个账号。没有后台入口时也可在 `backend/` 运行 `go run ./cmd/server create-admin <username>`，密码由终端隐藏输入并确认，不作为命令参数。
@@ -41,4 +45,4 @@ Vite 将 `/api` 代理到 `127.0.0.1:8080`；`CANTEEN_WEB_API_TARGET` 可改代�
 
 `GET /api/admin/meal-periods` 和 `PUT /api/admin/meal-periods/{code}` 用于配置三餐时段及固定餐费。扫码终端在后台创建并管理独立 key，CLI `canteen-server provision-terminal <id> <name>` 保留为备用；公开与内部 `/api/v1/terminal/*` 接口均需该凭据，终端无员工确认扣款权限。`canteen-scan-sim` 可提交真实员工 Token 并模拟断网；Linux Scan Agent 直接读 USB 输入设备，向本地终端屏提供 `/api/display/state`。管理员新增退款、流水查询、终端状态、扫码事件、XLSX 人员预览和确认、CSV 导出、日结、收款复核、故障供餐补录与备份入口。Linux 现场安装、外部备份和恢复步骤见 [deploy/README.md](./deploy/README.md)。当前阶段只要求前后端编译；浏览器和现场业务流程由用户人工测试。
 
-扫码终端部署与接入：见 [Linux Agent 最简启动](deploy/scan-agent.md) 和 [跨平台终端 API](docs/terminal-api.md)。
+扫码终端部署与接入：见 [Linux Agent 最简启动](deploy/scan-agent.md)、[跨平台终端 API](docs/terminal-api.md) 和 [ESP32 终端固件](firmware/esp32/README.md)。

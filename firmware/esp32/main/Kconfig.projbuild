@@ -1,0 +1,128 @@
+menu "Canteen Terminal"
+
+    config CANTEEN_VOICE_TRACK_SUCCESS
+        int "SUCCESS 提示音曲目编号"
+        range 0 65535
+        default 2
+        help
+            扫码结果 SUCCESS 时播放的音频模块曲目编号，高字节在前发送。
+            0 表示不播放提示音。
+
+    config CANTEEN_VOICE_TRACK_FAILED
+        int "FAILED 余额不足提示音曲目编号"
+        range 0 65535
+        default 4
+        help
+            服务端返回 FAILED 且 code 为 INSUFFICIENT_FUNDS（或 message 含“余额不足”）时
+            播放的曲目编号（assets/voice/0004.mp3 为“余额不足”）。0 表示不播放提示音。
+
+    config CANTEEN_VOICE_TRACK_FAILED_OTHER
+        int "FAILED 其它失败提示音曲目编号"
+        range 0 65535
+        default 3
+        help
+            服务端返回 FAILED 但不是余额不足时（无效就餐码、就餐码过期、无可用餐次等）
+            播放的曲目编号，默认 3（assets/voice/0003.mp3 为“操作失败”）。
+            0 表示不播放提示音。
+
+    config CANTEEN_VOICE_TRACK_PENDING
+        int "PENDING 提示音曲目编号"
+        range 0 65535
+        default 1
+        help
+            服务端返回 PENDING、需要员工在手机确认时播放的曲目编号。
+
+    config CANTEEN_VOICE_TRACK_UNCONFIRMED
+        int "未确认提示音曲目编号"
+        range 0 65535
+        default 3
+        help
+            断网、超时、HTTP 异常或响应无法解析时播放的曲目编号。
+
+    config CANTEEN_VOICE_TRACK_NOT_MEAL_TIME
+        int "非就餐时段提示音曲目编号"
+        range 0 65535
+        default 5
+        help
+            未到就餐时段扫码时播放的曲目编号（assets/voice/0005.mp3 为“未到就餐时间”）。
+            0 表示不播放提示音。
+
+    config CANTEEN_SNTP_SERVER
+        string "SNTP 服务器"
+        default "ntp.aliyun.com"
+        help
+            设备联网后通过 SNTP（UDP 123）校准时间，用于本地判断就餐时段。
+            网络无法访问公网时，请改为现场可访问的 NTP 服务器。
+
+    config CANTEEN_MEAL_BREAKFAST_START_HOUR
+        int "早餐开始时间（时）"
+        range 0 23
+        default 6
+
+    config CANTEEN_MEAL_BREAKFAST_END_HOUR
+        int "早餐结束时间（时）"
+        range 1 24
+        default 9
+
+    config CANTEEN_MEAL_LUNCH_START_HOUR
+        int "午餐开始时间（时）"
+        range 0 23
+        default 11
+
+    config CANTEEN_MEAL_LUNCH_END_HOUR
+        int "午餐结束时间（时）"
+        range 1 24
+        default 14
+
+    config CANTEEN_MEAL_DINNER_START_HOUR
+        int "晚餐开始时间（时）"
+        range 0 23
+        default 17
+
+    config CANTEEN_MEAL_DINNER_END_HOUR
+        int "晚餐结束时间（时）"
+        range 1 24
+        default 20
+
+    config CANTEEN_DISPLAY_ENABLE
+        bool "启用 I2C OLED 显示屏"
+        default y
+        help
+            启用后初始化 SSD1306 OLED 并在后台刷新界面。
+            屏幕属于可选外设，初始化失败不会影响扫码、联网和语音。
+
+    config CANTEEN_DISPLAY_I2C_SDA_GPIO
+        int "OLED I2C SDA GPIO"
+        range 0 48
+        default 8
+
+    config CANTEEN_DISPLAY_I2C_SCL_GPIO
+        int "OLED I2C SCL GPIO"
+        range 0 48
+        default 9
+
+    config CANTEEN_DISPLAY_I2C_ADDR
+        hex "OLED I2C 地址"
+        default 0x3C
+
+    config CANTEEN_DISPLAY_HEIGHT
+        int "OLED 行数"
+        range 32 64
+        default 64
+
+    config CANTEEN_DISPLAY_CONTRAST
+        int "OLED 对比度"
+        range 1 255
+        default 128
+
+    config CANTEEN_DISPLAY_RESULT_HOLD_MS
+        int "扫码结果页停留时间（毫秒）"
+        range 1000 60000
+        default 5000
+
+    config CANTEEN_DISPLAY_SCROLL_MS
+        int "长信息滚动间隔（毫秒）"
+        range 20 2000
+        default 100
+
+endmenu

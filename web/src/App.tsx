@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { api, ApiError, type Employee, type MealPeriod, type Session, type Transaction } from './api';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { api, ApiError, type Employee, type MealPeriod, type MealSnapshot, type Session, type Transaction } from './api';
+import { copyText } from './clipboard';
 import PaymentCode from './PaymentCode';
 import SelfService from './SelfService';
 import { useEmployeeNavigation, type EmployeePage } from './employeeNavigation';
@@ -25,6 +26,76 @@ function dateTime(value?: string): string {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(date);
+}
+
+const TRANSACTION_LABELS: Record<string, string> = {
+  CONSUME: '餐费消费', RECHARGE: '线下充值', RECHARGE_REVERSAL: '充值冲正', REFUND: '消费退款', BALANCE_ADJUSTMENT: '余额调整', BALANCE_WITHDRAWAL: '余额清退',
+};
+
+// Static fallback only: historical snapshots may miss meal_name (manual
+// supplies and old records), and the current meal configuration is not a
+// trustworthy source for what a past charge was.
+const MEAL_LABELS: Record<string, string> = { BREAKFAST: '早餐', LUNCH: '午餐', DINNER: '晚餐' };
+
+function mealLabel(meal: MealSnapshot): string {
+  return meal.meal_name || MEAL_LABELS[meal.meal_code] || meal.meal_code;
+}
+
+function slashDate(value?: string): string {
+  return value ? value.replace(/-/g, '/') : '';
+}
+
+function timeOfDay(value?: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(date);
+}
+
+/** Consumption numbers are derived from the transaction id, so they stay the
+ * same across devices and do not need a new server field. */
+function consumptionNumber(id?: number | null): string {
+  return typeof id === 'number' && id > 0 ? `C${String(id).padStart(10, '0')}` : '';
+}
+
+/** The muted second line. Consumption and refunds lead with the meal; every
+ * other type only knows the moment it happened. */
+function transactionSummary(item: Transaction): string {
+  const meal = item.meal_snapshot;
+  const date = meal ? slashDate(meal.business_date) : '';
+  if (item.type === 'CONSUME' && meal) {
+    return date ? `${mealLabel(meal)} · ${date} ${timeOfDay(item.created_at)}` : `${mealLabel(meal)} · ${dateTime(item.created_at)}`;
+  }
+  if (item.type === 'REFUND' && meal) {
+    return date ? `原消费 · ${mealLabel(meal)} · ${date}` : `原消费 · ${mealLabel(meal)}`;
+  }
+  return dateTime(item.created_at);
+}
+
+/** The text copied when the row is tapped. Consumption and refunds are
+ * identified by the readable consumption number; only other types still need
+ * the long transaction number. */
+function transactionCopyText(item: Transaction): string {
+  const meal = item.meal_snapshot;
+  const lines = [TRANSACTION_LABELS[item.type] || item.type];
+  if (item.type === 'CONSUME' && meal) lines.push(`餐次：${mealLabel(meal)}`, `营业日期：${meal.business_date}`);
+  if (item.type === 'REFUND' && meal) lines.push(`原消费餐次：${mealLabel(meal)}`, `原消费营业日期：${meal.business_date}`);
+  lines.push(
+    `发生时间：${dateTime(item.created_at)}`,
+    `金额：${item.amount_cents > 0 ? '+' : '−'}${yuan(Math.abs(item.amount_cents))}`,
+    `余额：${yuan(item.balance_after_cents)}`,
+  );
+  if (item.type === 'CONSUME') {
+    const number = consumptionNumber(item.id);
+    lines.push(number ? `消费编号：${number}` : `流水号：${item.transaction_no}`);
+  } else if (item.type === 'REFUND') {
+    const number = consumptionNumber(item.related_transaction_id);
+    lines.push(number ? `原消费编号：${number}` : `流水号：${item.transaction_no}`);
+  } else {
+    lines.push(`流水号：${item.transaction_no}`);
+  }
+  return lines.join('\n');
 }
 
 function greeting(): string {
@@ -57,16 +128,40 @@ function BottomNav({ page, setPage }: { page: Page; setPage: (page: Page) => voi
 }
 
 function TransactionRows({ items }: { items: Transaction[] }) {
-  return <div className="transaction-list">{items.map(item => {
-    const positive = item.amount_cents > 0;
-    const labels: Record<string, string> = { CONSUME: '餐费消费', RECHARGE: '线下充值', RECHARGE_REVERSAL: '充值冲正', REFUND: '消费退款', BALANCE_ADJUSTMENT: '余额调整', BALANCE_WITHDRAWAL: '余额清退' };
-    const title = labels[item.type] || item.type;
-    return <div className="transaction-row" key={item.id}>
-      <span className={`transaction-symbol ${positive ? 'positive' : ''}`}><Icon name={positive ? 'wallet' : 'list'} size={22}/></span>
-      <span className="transaction-info"><strong>{title}</strong><small>{dateTime(item.created_at)} · {item.transaction_no}</small></span>
-      <span className="transaction-amount"><strong className={positive ? 'positive' : ''}>{positive ? '+' : '−'}{yuan(Math.abs(item.amount_cents))}</strong><small>余额 {yuan(item.balance_after_cents)}</small></span>
-    </div>;
-  })}</div>;
+  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (toastTimer.current != null) window.clearTimeout(toastTimer.current);
+  }, []);
+
+  function showToast(message: string, error: boolean) {
+    if (toastTimer.current != null) window.clearTimeout(toastTimer.current);
+    setToast({ message, error });
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimer.current = null;
+    }, 2000);
+  }
+
+  function copy(item: Transaction) {
+    const result = copyText(transactionCopyText(item));
+    if (typeof result === 'boolean') showToast(result ? '已复制' : '复制失败，请重试', !result);
+    else void result.then(copied => showToast(copied ? '已复制' : '复制失败，请重试', !copied));
+  }
+
+  return <>
+    <div className="transaction-list">{items.map(item => {
+      const positive = item.amount_cents > 0;
+      const title = TRANSACTION_LABELS[item.type] || item.type;
+      return <button className="transaction-row" type="button" key={item.id} onClick={() => copy(item)} title="点击复制流水信息">
+        <span className={`transaction-symbol ${positive ? 'positive' : ''}`}><Icon name={positive ? 'wallet' : 'list'} size={22}/></span>
+        <span className="transaction-info"><strong>{title}</strong><small>{transactionSummary(item)}</small></span>
+        <span className="transaction-amount"><strong className={positive ? 'positive' : ''}>{positive ? '+' : '−'}{yuan(Math.abs(item.amount_cents))}</strong><small>余额 {yuan(item.balance_after_cents)}</small></span>
+      </button>;
+    })}</div>
+    {toast && <div className={`copy-toast ${toast.error ? 'error' : ''}`} role="status">{toast.message}</div>}
+  </>;
 }
 
 function Home({ employee, balance, ledger, meals, setPage, refresh, refreshMeals, onRechargeInfo }: {

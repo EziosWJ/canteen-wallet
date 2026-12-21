@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 	"github.com/EziosWJ/canteen-wallet/backend/internal/terminal"
 )
 
-func employeeRoutes(public *http.ServeMux, service *employees.Service, tokenService *paymenttokens.Service,
+func employeeRoutes(public *http.ServeMux, db *sql.DB, service *employees.Service, tokenService *paymenttokens.Service,
 	terminalService *terminal.Service, ledgerService *ledger.Service, mealService *meals.Service) {
 	public.HandleFunc("/api/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -135,14 +136,29 @@ func employeeRoutes(public *http.ServeMux, service *employees.Service, tokenServ
 			WriteError(w, http.StatusServiceUnavailable, CodeServiceUnavailable, "service is not ready")
 			return
 		}
+		transactionIDs := make([]int64, 0, len(entries))
+		for _, entry := range entries {
+			transactionIDs = append(transactionIDs, entry.ID)
+		}
+		snapshots, err := loadMealSnapshots(r.Context(), db, transactionIDs)
+		if err != nil {
+			WriteError(w, http.StatusServiceUnavailable, CodeServiceUnavailable, "service is not ready")
+			return
+		}
 		items := make([]map[string]any, 0, len(entries))
 		for _, entry := range entries {
+			meal := snapshots[entry.ID]
+			var snapshot any
+			if meal != nil {
+				snapshot = meal
+			}
 			items = append(items, map[string]any{
 				"id": entry.ID, "transaction_no": entry.TransactionNo,
 				"type": entry.Kind, "amount_cents": entry.Amount,
 				"balance_after_cents":    entry.AfterBalance,
 				"related_transaction_id": entry.RelatedTransactionID,
 				"created_at":             entry.CreatedAt,
+				"meal_snapshot":          snapshot,
 			})
 		}
 		var nextCursor any

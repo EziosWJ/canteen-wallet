@@ -110,3 +110,15 @@ tasks:
     dir: backend
     cmds:
       - go run ./cmd/server
+
+  firmware:build:
+    desc: 编译 ESP32-S3 终端固件（需已导出 ESP-IDF v6.1 环境）
+    dir: firmware/esp32
+    cmds:
+      - idf.py build
+
+  firmware:flash:
+    desc: 烧录 ESP32-S3 终端固件并查看日志（默认 COM8，可用 PORT 覆盖）
+    dir: firmware/esp32
+    cmds:
+      - idf.py -p {{.PORT | default "COM8"}} flash monitor

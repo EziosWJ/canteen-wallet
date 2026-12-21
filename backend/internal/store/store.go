@@ -31,7 +31,12 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("close database file: %w", err)
 	}
 
-	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}
+	uriPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(uriPath, "/") {
+		// A Windows drive letter belongs in the URI path, as in file:///D:/data.db.
+		uriPath = "/" + uriPath
+	}
+	u := &url.URL{Scheme: "file", Path: uriPath}
 	u.RawQuery = url.Values{
 		"_busy_timeout": {"5000"},
 		"_foreign_keys": {"on"},

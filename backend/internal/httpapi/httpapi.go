@@ -53,10 +53,10 @@ func Public(db *sql.DB, admins *adminauth.Service, employeeService *employees.Se
 	rechargeService *recharges.Service, backupService *backups.Service, settingsService *settings.Service) http.Handler {
 	mux := http.NewServeMux()
 	healthRoutes(mux, db)
-	adminRoutes(mux, db, admins, employeeService, mealService, rechargeService, accounts.New(db), backupService, settingsService)
+	adminRoutes(mux, db, admins, employeeService, mealService, rechargeService, accounts.New(db), backupService, settingsService, terminalService)
 	publicSettingsRoutes(mux, settingsService)
 	publicBootstrapRoutes(mux, bootstrap.New(db, settingsService))
-	employeeRoutes(mux, employeeService, tokenService, terminalService, ledger.New(db), mealService)
+	employeeRoutes(mux, db, employeeService, tokenService, terminalService, ledger.New(db), mealService)
 	terminalRoutes(mux, terminalService)
 	mux.HandleFunc("/api", notFound)
 	mux.HandleFunc("/api/", notFound)

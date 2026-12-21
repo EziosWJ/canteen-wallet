@@ -14,6 +14,12 @@ import (
 
 var ErrCredentialUnavailable = errors.New("original terminal key unavailable; reset the key or use the existing credential file")
 
+// MobileVerifyID is the built-in terminal that attributes scans and pending
+// consumptions started from the administrator phone verification page. It has
+// no credential and is not a manageable scanner point, so it stays out of the
+// terminal management list.
+const MobileVerifyID = "terminal_mobile_verify"
+
 type Summary struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
@@ -30,7 +36,7 @@ func validName(name string) bool {
 }
 
 func List(ctx context.Context, db *sql.DB) ([]Summary, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,name,enabled,credential IS NOT NULL,COALESCE(last_seen_at,''),scanner_status,voice_status,database_status FROM terminals ORDER BY created_at,id`)
+	rows, err := db.QueryContext(ctx, `SELECT id,name,enabled,credential IS NOT NULL,COALESCE(last_seen_at,''),scanner_status,voice_status,database_status FROM terminals WHERE id<>? ORDER BY created_at,id`, MobileVerifyID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +84,9 @@ func Create(ctx context.Context, db *sql.DB, actor int64, name string) (Summary,
 }
 
 func Credential(ctx context.Context, db *sql.DB, id string) (string, error) {
+	if id == MobileVerifyID {
+		return "", ErrNotFound
+	}
 	var key sql.NullString
 	err := db.QueryRowContext(ctx, `SELECT credential FROM terminals WHERE id=?`, id).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -95,6 +104,9 @@ func Credential(ctx context.Context, db *sql.DB, id string) (string, error) {
 // Update writes the change and its audit event together, preserving historical
 // references and the credential when a terminal is renamed or disabled.
 func Update(ctx context.Context, db *sql.DB, actor int64, id string, name *string, enabled *bool) error {
+	if id == MobileVerifyID {
+		return ErrNotFound
+	}
 	if name == nil && enabled == nil {
 		return ErrInvalidRequest
 	}
@@ -136,6 +148,9 @@ func Update(ctx context.Context, db *sql.DB, actor int64, id string, name *strin
 }
 
 func ResetCredential(ctx context.Context, db *sql.DB, actor int64, id string) (string, error) {
+	if id == MobileVerifyID {
+		return "", ErrNotFound
+	}
 	key, hash, err := newCredential()
 	if err != nil {
 		return "", err

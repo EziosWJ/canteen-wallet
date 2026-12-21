@@ -11,46 +11,41 @@ import (
 
 type adminTransactionsPage struct {
 	Items []struct {
-		ID                   int64  `json:"id"`
-		TransactionNo        string `json:"transaction_no"`
-		EmployeeID           int64  `json:"employee_id"`
-		EmployeeNo           string `json:"employee_no"`
-		EmployeeName         string `json:"employee_name"`
-		Department           string `json:"department"`
-		Type                 string `json:"type"`
-		RelatedTransactionID int64  `json:"related_transaction_id"`
-		RefundStatus         string `json:"refund_status"`
-		CanRefund            bool   `json:"can_refund"`
-		RefundBlockReason    string `json:"refund_block_reason"`
-		ReversalStatus       string `json:"reversal_status"`
-		CanReverse           bool   `json:"can_reverse"`
-		ReversalBlockReason  string `json:"reversal_block_reason"`
-		PayoutStatus         string `json:"payout_status"`
-		WithdrawalID         *int64 `json:"withdrawal_transaction_id"`
+		ID                   int64                    `json:"id"`
+		TransactionNo        string                   `json:"transaction_no"`
+		EmployeeID           int64                    `json:"employee_id"`
+		EmployeeNo           string                   `json:"employee_no"`
+		EmployeeName         string                   `json:"employee_name"`
+		Department           string                   `json:"department"`
+		Type                 string                   `json:"type"`
+		RelatedTransactionID int64                    `json:"related_transaction_id"`
+		RefundStatus         string                   `json:"refund_status"`
+		CanRefund            bool                     `json:"can_refund"`
+		RefundBlockReason    string                   `json:"refund_block_reason"`
+		ReversalStatus       string                   `json:"reversal_status"`
+		CanReverse           bool                     `json:"can_reverse"`
+		ReversalBlockReason  string                   `json:"reversal_block_reason"`
+		PayoutStatus         string                   `json:"payout_status"`
+		WithdrawalID         *int64                   `json:"withdrawal_transaction_id"`
+		MealSnapshot         *transactionMealSnapshot `json:"meal_snapshot"`
 	} `json:"items"`
 	NextCursor string `json:"next_cursor"`
 }
 
 type adminTransactionDetail struct {
 	Transaction struct {
-		ID                   int64  `json:"id"`
-		EmployeeID           int64  `json:"employee_id"`
-		EmployeeNo           string `json:"employee_no"`
-		Type                 string `json:"type"`
-		RelatedTransactionID int64  `json:"related_transaction_id"`
-		CurrentBalance       int64  `json:"current_balance_cents"`
-		AccountStatus        string `json:"account_status"`
-		EmployeeStatus       string `json:"employee_status"`
-		PayoutStatus         string `json:"payout_status"`
-		WithdrawalID         *int64 `json:"withdrawal_transaction_id"`
-		MealSnapshot         *struct {
-			Source       string  `json:"source"`
-			MealCode     string  `json:"meal_code"`
-			MealName     *string `json:"meal_name"`
-			BusinessDate string  `json:"business_date"`
-			AmountCents  int64   `json:"amount_cents"`
-		} `json:"meal_snapshot"`
-		RechargeReceipt *struct {
+		ID                   int64                    `json:"id"`
+		EmployeeID           int64                    `json:"employee_id"`
+		EmployeeNo           string                   `json:"employee_no"`
+		Type                 string                   `json:"type"`
+		RelatedTransactionID int64                    `json:"related_transaction_id"`
+		CurrentBalance       int64                    `json:"current_balance_cents"`
+		AccountStatus        string                   `json:"account_status"`
+		EmployeeStatus       string                   `json:"employee_status"`
+		PayoutStatus         string                   `json:"payout_status"`
+		WithdrawalID         *int64                   `json:"withdrawal_transaction_id"`
+		MealSnapshot         *transactionMealSnapshot `json:"meal_snapshot"`
+		RechargeReceipt      *struct {
 			ID            int64  `json:"id"`
 			ReceiptRef    string `json:"receipt_ref"`
 			AmountCents   int64  `json:"amount_cents"`
@@ -118,11 +113,23 @@ func TestAdminTransactionsStablePagesIdentityActionsAndDetail(t *testing.T) {
 	if !filtered.Items[0].CanRefund || filtered.Items[0].RefundStatus != "AVAILABLE" || filtered.Items[0].RefundBlockReason != "" {
 		t.Fatalf("unrefunded consumption action state is wrong: %+v", filtered.Items[0])
 	}
+	mealName := defaultMealName
+	assertMealSnapshot(t, "admin consumption list", filtered.Items[0].MealSnapshot, "SELF_SERVICE", defaultMealCode,
+		preview.BusinessDate, mealPrice, &mealName)
 
 	e.refund(consumeID)
 	e.post(e.public.URL, fmt.Sprintf("/api/admin/recharges/%d/reverse", firstRechargeID), e.adminToken, map[string]string{
 		"idempotency_key": "ledger-reverse-1", "reason": "验收冲正",
 	}).expect(t, http.StatusCreated, nil)
+
+	var refundList adminTransactionsPage
+	e.get(e.public.URL, fmt.Sprintf("/api/admin/transactions?employee_id=%d&type=REFUND", first.id), e.adminToken).
+		expect(t, http.StatusOK, &refundList)
+	if len(refundList.Items) != 1 || refundList.Items[0].RelatedTransactionID != consumeID {
+		t.Fatalf("refund list did not link to the original consumption: %+v", refundList)
+	}
+	assertMealSnapshot(t, "admin refund list", refundList.Items[0].MealSnapshot, "SELF_SERVICE", defaultMealCode,
+		preview.BusinessDate, mealPrice, &mealName)
 
 	var consumeDetail adminTransactionDetail
 	e.get(e.public.URL, fmt.Sprintf("/api/admin/transactions/%d", consumeID), e.adminToken).expect(t, http.StatusOK, &consumeDetail)
@@ -219,6 +226,9 @@ func TestAdminTransactionDetailIncludesPersistedBusinessSnapshotsAndPayoutState(
 		refundDetail.Transaction.PayoutStatus != "AVAILABLE" || refundDetail.Transaction.WithdrawalID != nil {
 		t.Fatalf("unpaid closed-account refund should be available for payout: %+v", refundDetail.Transaction)
 	}
+	mealName := defaultMealName
+	assertMealSnapshot(t, "admin refund detail", refundDetail.Transaction.MealSnapshot, "SELF_SERVICE", defaultMealCode,
+		preview.BusinessDate, mealPrice, &mealName)
 	e.post(e.public.URL, fmt.Sprintf("/api/admin/accounts/%d/withdraw", accountID), e.adminToken, map[string]any{
 		"payout_ref": "DETAIL-REFUND-PAYOUT", "paid_at": "2026-09-30T01:15:00Z", "payment_method": "CASH",
 		"idempotency_key": "detail-refund-payout-1", "related_refund_transaction_id": refundID,
@@ -271,6 +281,14 @@ func TestAdminManualSupplyDetailUsesItsStoredSnapshotWithoutMealNameInference(t 
 		snapshot.MealName != nil || snapshot.BusinessDate != "2026-08-04" || snapshot.AmountCents != 1200 {
 		t.Fatalf("manual supply detail should use its stored fields and leave uncaptured name empty: %+v", snapshot)
 	}
+	var list adminTransactionsPage
+	e.get(e.public.URL, fmt.Sprintf("/api/admin/transactions?employee_id=%d&type=CONSUME", worker.id), e.adminToken).
+		expect(t, http.StatusOK, &list)
+	if len(list.Items) != 1 || list.Items[0].ID != transactionID {
+		t.Fatalf("manual supply list returned unexpected rows: %+v", list)
+	}
+	assertMealSnapshot(t, "admin manual supply list", list.Items[0].MealSnapshot, "MANUAL_SUPPLY", "BREAKFAST",
+		"2026-08-04", 1200, nil)
 }
 
 func TestAdminRefundListShowsClosedAccountPayoutAvailabilityAndPaymentLink(t *testing.T) {

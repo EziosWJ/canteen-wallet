@@ -16,9 +16,10 @@ import (
 	"github.com/EziosWJ/canteen-wallet/backend/internal/meals"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/recharges"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/settings"
+	"github.com/EziosWJ/canteen-wallet/backend/internal/terminal"
 )
 
-func adminRoutes(public *http.ServeMux, db *sql.DB, admins *adminauth.Service, employeeService *employees.Service, mealService *meals.Service, rechargeService *recharges.Service, accountService *accounts.Service, backupService *backups.Service, settingsService *settings.Service) {
+func adminRoutes(public *http.ServeMux, db *sql.DB, admins *adminauth.Service, employeeService *employees.Service, mealService *meals.Service, rechargeService *recharges.Service, accountService *accounts.Service, backupService *backups.Service, settingsService *settings.Service, terminalService *terminal.Service) {
 	public.HandleFunc("/api/admin/login", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
@@ -101,6 +102,7 @@ func adminRoutes(public *http.ServeMux, db *sql.DB, admins *adminauth.Service, e
 	adminOperationRoutes(admin, db)
 	adminBackupRoutes(admin, backupService)
 	adminImportExportRoutes(admin, db, employeeService)
+	adminMobileVerifyRoutes(admin, terminalService)
 	admin.HandleFunc("/api/admin/", notFound)
 	public.Handle("/api/admin/", requireAdmin(admins, admin))
 }

@@ -1,0 +1,116 @@
+<view class="page">
+  <block wx:if="{{view === 'login'}}">
+    <view class="login-head">
+      <view class="brand-mark">核</view>
+      <text class="page-title">手机核销</text>
+      <text class="page-subtitle">管理员登录后扫描员工就餐码</text>
+    </view>
+
+    <form class="card login-card" bindsubmit="onLogin">
+      <view class="field">
+        <text class="field-label">管理员账号</text>
+        <input class="field-input" type="text" value="{{username}}" placeholder="请输入管理员账号"
+          placeholder-class="field-placeholder" data-field="username" bindinput="onInput" disabled="{{submitting}}" />
+      </view>
+
+      <view class="field">
+        <text class="field-label">密码</text>
+        <input class="field-input" password value="{{password}}" placeholder="请输入密码"
+          placeholder-class="field-placeholder" data-field="password" bindinput="onInput" disabled="{{submitting}}" />
+      </view>
+
+      <view class="field">
+        <view class="field-label-row">
+          <text class="field-label">动态验证码</text>
+          <text class="field-optional">未绑定可留空</text>
+        </view>
+        <input class="field-input" type="text" maxlength="6" value="{{secondFactorCode}}" placeholder="可选"
+          placeholder-class="field-placeholder" data-field="secondFactorCode" bindinput="onInput" disabled="{{submitting}}" />
+      </view>
+
+      <view class="alert error" wx:if="{{loginError}}">{{loginError}}</view>
+
+      <button class="primary-button" form-type="submit" disabled="{{submitting}}">{{submitting ? '正在登录…' : '登录'}}</button>
+    </form>
+
+    <text class="login-note">仅限食堂管理员使用。员工请从「员工端」登录。</text>
+  </block>
+
+  <block wx:else>
+    <view class="admin-bar">
+      <view class="admin-info">
+        <text class="admin-label">当前管理员</text>
+        <text class="admin-name">{{adminName}}</text>
+      </view>
+      <button class="logout-button" bindtap="onLogout">退出登录</button>
+    </view>
+
+    <view wx:if="{{scanState === 'idle' || scanState === 'submitting'}}" class="card scan-card">
+      <view class="scan-visual">
+        <view class="scan-frame">
+          <view class="scan-corner tl"></view>
+          <view class="scan-corner tr"></view>
+          <view class="scan-corner bl"></view>
+          <view class="scan-corner br"></view>
+          <view class="scan-line"></view>
+        </view>
+      </view>
+      <text class="scan-title">扫码核销</text>
+      <text class="scan-desc">扫描员工出示的就餐码。同一餐次再次消费时，需要员工本人在手机上确认。</text>
+      <button class="primary-button scan-button" bindtap="onScan" disabled="{{scanState === 'submitting'}}">{{scanState === 'submitting' ? '正在核销…' : '扫码核销'}}</button>
+    </view>
+
+    <view wx:elif="{{scanState === 'success'}}" class="card result-card is-success">
+      <view class="status-pill success">消费成功</view>
+      <text class="result-amount">{{amountText}}</text>
+      <text class="result-employee">{{employeeName}}</text>
+      <view class="facts">
+        <view class="fact fact-first">
+          <text class="fact-label">餐次</text>
+          <text class="fact-value">{{mealText}}</text>
+        </view>
+        <view class="fact">
+          <text class="fact-label">核销时间</text>
+          <text class="fact-value">{{timeText}}</text>
+        </view>
+        <view class="fact">
+          <text class="fact-label">消费编号</text>
+          <text class="fact-value">{{consumptionNo}}</text>
+        </view>
+      </view>
+      <view class="replay-note" wx:if="{{replayNote}}">{{replayNote}}</view>
+      <button class="primary-button" bindtap="onScan">继续扫码</button>
+    </view>
+
+    <view wx:elif="{{scanState === 'pending'}}" class="card result-card is-pending">
+      <view class="status-pill pending">等待员工确认</view>
+      <text class="result-amount">{{amountText}}</text>
+      <text class="result-employee">{{employeeName}}</text>
+      <view class="pending-notice">请员工在自己手机上确认本次再次消费</view>
+      <view class="countdown" wx:if="{{countdownText}}">
+        <text wx:if="{{pendingExpired}}">已到确认截止时间，正在等待最终结果</text>
+        <text wx:else>剩余确认时间 {{countdownText}}</text>
+      </view>
+      <view class="replay-note" wx:if="{{replayNote}}">{{replayNote}}</view>
+      <view class="alert error" wx:if="{{pollError}}">{{pollError}}</view>
+      <button wx:if="{{pollError}}" class="primary-button" bindtap="retryPending">重试查询</button>
+      <button wx:if="{{pollError}}" class="secondary-button" bindtap="onScan">重新扫码</button>
+      <view wx:else class="polling-hint">正在每 2 秒查询确认结果…</view>
+    </view>
+
+    <view wx:elif="{{scanState === 'failed'}}" class="card result-card is-failed">
+      <view class="status-pill failed">核销未完成</view>
+      <text class="failure-message">{{failureText}}</text>
+      <text class="failure-code" wx:if="{{failureCode}}">错误代码：{{failureCode}}</text>
+      <view class="replay-note" wx:if="{{replayNote}}">{{replayNote}}</view>
+      <button class="primary-button" bindtap="onScan">重新扫码</button>
+    </view>
+
+    <view wx:elif="{{scanState === 'error'}}" class="card result-card is-failed">
+      <view class="status-pill failed">暂时无法核销</view>
+      <text class="failure-message">{{requestError}}</text>
+      <text class="failure-hint">网络超时可能发生在服务端处理之后，重新扫码前请先核对员工消费记录。</text>
+      <button class="primary-button" bindtap="onScan">重新扫码</button>
+    </view>
+  </block>
+</view>

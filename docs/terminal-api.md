@@ -75,9 +75,11 @@ curl --fail-with-body "$SERVER_URL/api/v1/terminal/pending/recent" \
 
 所有接口都需要 key；它不能用于管理员接口或员工确认接口。后台重置 key 后更新设备配置并重启；停用后所有受保护终端接口拒绝请求，历史记录保留。
 
-## ESP32 示例
+## ESP32 固件与示例
 
-见 [Arduino ESP32 调用示例](../examples/esp32-terminal/esp32-terminal.ino)。在 Arduino ESP32 开发环境中配置 Wi-Fi、服务端地址和终端 key，串口输入一行真实就餐码即可提交请求。示例输出 HTTP 状态和 JSON 响应；它只展示协议接入，不包含扫码硬件驱动、显示屏或完整固件流程。
+完整设备固件见 [ESP32-S3 食堂终端固件](../firmware/esp32/README.md)，使用 ESP-IDF v6.1，支持 TTL 串口扫码枪、手机网页配网、心跳、待确认轮询、就餐时段判断、OLED 显示、状态灯和语音反馈。构建、烧录与硬件接线说明见该目录的 README，现场使用说明见[食堂终端使用说明](../firmware/esp32/docs/user-guide.md)，协议细节见 [ESP32 接入文档](esp32-integration.md)。
+
+最小协议示例见 [Arduino ESP32 调用示例](../examples/esp32-terminal/esp32-terminal.ino)。在 Arduino ESP32 开发环境中配置 Wi-Fi、服务端地址和终端 key，串口输入一行真实就餐码即可提交请求。示例输出 HTTP 状态和 JSON 响应；它只展示协议接入，不包含扫码硬件驱动、显示屏或完整固件流程。
 
 HTTP 使用普通网络客户端；HTTPS 使用安全网络客户端并填写服务器信任的 CA 证书。示例按 Espressif 官方 [HTTPClient 接口](https://github.com/espressif/arduino-esp32/blob/master/libraries/HTTPClient/src/HTTPClient.h) 编写，未在真实 ESP32 上编译或烧录验证。设备展示结果时须按上面的业务状态规则解析 JSON，不能把 HTTP 200 当作成功。
 

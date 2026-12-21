@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError, saveSession, type Session } from './api';
 import { Icon } from './icons';
+import { openMiniProgramVerify } from './miniProgram';
 
 export const A = '/assets/ui/';
 
@@ -19,7 +20,7 @@ export function messageFor(error: unknown): string {
 
 export function Brand({ light = false }: { light?: boolean }) {
   return <div className={`brand ${light ? 'brand-light' : ''}`}>
-    <img src={`${A}app-logo.png`} alt="食堂储值卡标识" />
+    <img src={`${A}app-logo.png`} alt="食堂储值卡标识" onClick={openMiniProgramVerify} />
     <span><strong>食堂储值卡</strong><small>消费系统</small></span>
   </div>;
 }
@@ -48,7 +49,7 @@ export function Login({ onLogin }: { onLogin: (session: Session) => void }) {
   return <main className="login-page">
     <section className="login-scene" style={{ backgroundImage: `url(${A}login-cafeteria-bg.png)` }}>
       <div className="login-scene-content">
-        <img className="login-logo" src={`${A}app-logo.png`} alt="食堂储值卡标识" />
+        <img className="login-logo" src={`${A}app-logo.png`} alt="食堂储值卡标识" onClick={openMiniProgramVerify} />
         <h1>食堂储值卡<br/>消费系统</h1>
         <p>员工登录后出示动态就餐码，即可就餐</p>
         <div className="scene-benefits"><span><Icon name="check" size={18}/>余额可查</span><span><Icon name="check" size={18}/>安全消费</span></div>

@@ -1,0 +1,566 @@
+<import src="./templates.wxml" />
+
+<!-- 登录 -->
+<view wx:if="{{screen==='login'}}" class="login-page">
+  <view class="login-scene">
+    <image class="scene-bg" src="/assets/ui/login-cafeteria-bg.jpg" mode="aspectFill"></image>
+    <view class="scene-overlay"></view>
+    <view class="login-scene-content">
+      <image class="login-logo" src="/assets/ui/app-logo.png" mode="aspectFit" bindtap="onBrandTap"></image>
+      <view class="login-title">
+        <text>食堂储值卡</text>
+        <text>消费系统</text>
+      </view>
+      <text class="login-desc">员工登录后出示动态就餐码，即可就餐</text>
+      <view class="scene-benefits">
+        <view class="scene-benefit">
+          <view class="icon benefit-check ic-check-mint"></view>
+          <text>余额可查</text>
+        </view>
+        <view class="scene-benefit">
+          <view class="icon benefit-check ic-check-mint"></view>
+          <text>安全消费</text>
+        </view>
+      </view>
+    </view>
+    <image class="login-art" src="/assets/ui/phone-qr-illustration.png" mode="aspectFit"></image>
+  </view>
+  <view class="login-panel">
+    <view class="login-card">
+      <text class="login-card-title">欢迎登录</text>
+      <text class="login-card-sub">使用管理员发放的手机号和密码</text>
+      <form bindsubmit="submitLogin">
+        <view class="alert alert-error login-alert" wx:if="{{loginError}}">{{loginError}}</view>
+        <view class="field">
+          <text class="field-label">手机号</text>
+          <view class="input-wrap">
+            <view class="icon input-icon ic-phone-slate"></view>
+            <input class="field-input" type="number" maxlength="11" value="{{phone}}" placeholder="请输入手机号" placeholder-class="input-placeholder" data-field="phone" bindinput="onInput" disabled="{{loginBusy}}" />
+          </view>
+        </view>
+        <view class="field">
+          <text class="field-label">密码</text>
+          <view class="input-wrap">
+            <view class="icon input-icon ic-lock-slate"></view>
+            <input class="field-input" password="{{!showPassword}}" value="{{password}}" placeholder="请输入密码" placeholder-class="input-placeholder" data-field="password" bindinput="onInput" disabled="{{loginBusy}}" />
+            <view class="field-icon-btn" bindtap="toggleShowPassword">
+              <view class="icon input-icon {{showPassword ? 'ic-eyeOff-slate' : 'ic-eye-slate'}}"></view>
+            </view>
+          </view>
+        </view>
+        <button class="primary-button full login-submit" form-type="submit" disabled="{{loginBusy}}">{{loginBusy ? '正在登录…' : '登录'}}</button>
+      </form>
+      <text class="forgot">忘记密码？请联系管理员重置</text>
+      <view class="first-login">
+        <view class="icon first-login-icon ic-alert-blue"></view>
+        <text>首次登录请使用管理员分配的账号信息，并修改临时密码。</text>
+      </view>
+    </view>
+  </view>
+  <image class="login-waves" src="/assets/ui/footer-waves.jpg" mode="widthFix"></image>
+</view>
+
+<!-- 无效二维码入口 -->
+<view wx:elif="{{screen==='linkError'}}" class="simple-page">
+  <view class="simple-header"><template is="brand" /></view>
+  <view class="state-box card-state">
+    <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+    <text class="notice-title">无法打开该入口</text>
+    <text class="notice-text">{{linkError}}</text>
+  </view>
+</view>
+
+<!-- 启动中 -->
+<view wx:elif="{{screen==='boot'}}" class="simple-page">
+  <view class="simple-header"><template is="brand" /></view>
+  <view class="state-box">
+    <view class="loading-ring"></view>
+    <text>正在读取账户信息</text>
+  </view>
+</view>
+
+<!-- 启动失败 -->
+<view wx:elif="{{screen==='bootError'}}" class="simple-page">
+  <view class="simple-header"><template is="brand" /></view>
+  <view class="state-box card-state">
+    <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+    <text class="notice-title">账户信息暂不可用</text>
+    <text class="notice-text">{{bootError}}</text>
+    <view class="boot-actions">
+      <button class="outline-button" bindtap="retryBoot">重试</button>
+      <view class="text-button" bindtap="logout">退出登录</view>
+    </view>
+  </view>
+</view>
+
+<!-- 修改密码 -->
+<view wx:elif="{{screen==='password'}}" class="simple-page">
+  <view class="simple-header"><template is="brand" /></view>
+  <view class="form-card">
+    <view class="form-icon"><view class="icon form-icon-svg ic-lock-blue"></view></view>
+    <text class="form-title">{{pwdForced ? '请先修改临时密码' : '修改登录密码'}}</text>
+    <text class="form-sub">{{pwdForced ? '设置新密码后即可查看余额和使用就餐码。' : '修改后需要使用新密码登录。'}}</text>
+    <form bindsubmit="submitPassword">
+      <view class="alert alert-error form-alert" wx:if="{{pwdError}}">{{pwdError}}</view>
+      <view class="field">
+        <text class="field-label">当前密码</text>
+        <view class="input-wrap">
+          <view class="icon input-icon ic-lock-slate"></view>
+          <input class="field-input" password value="{{pwdOld}}" data-field="pwdOld" bindinput="onInput" disabled="{{pwdBusy}}" />
+        </view>
+      </view>
+      <view class="field">
+        <text class="field-label">新密码</text>
+        <view class="input-wrap">
+          <view class="icon input-icon ic-lock-slate"></view>
+          <input class="field-input" password value="{{pwdNew}}" data-field="pwdNew" bindinput="onInput" disabled="{{pwdBusy}}" />
+        </view>
+        <text class="field-small">至少 6 位，不限制字符类型</text>
+      </view>
+      <view class="field">
+        <text class="field-label">确认新密码</text>
+        <view class="input-wrap">
+          <view class="icon input-icon ic-lock-slate"></view>
+          <input class="field-input" password value="{{pwdConfirm}}" data-field="pwdConfirm" bindinput="onInput" disabled="{{pwdBusy}}" />
+        </view>
+      </view>
+      <button class="primary-button full" form-type="submit" disabled="{{pwdBusy}}">{{pwdBusy ? '正在保存…' : '保存新密码'}}</button>
+    </form>
+    <view class="text-button center" bindtap="cancelPassword">{{pwdForced ? '退出登录' : '返回个人信息'}}</view>
+  </view>
+</view>
+
+<!-- 主应用 -->
+<view wx:elif="{{screen==='app'}}" class="app-shell">
+  <view class="app-main">
+
+    <!-- 首页 -->
+    <view wx:if="{{view==='home'}}" class="page home-page">
+      <view class="home-hero">
+        <image class="hero-bg" src="/assets/ui/home-header-bg.jpg" mode="aspectFill"></image>
+        <view class="hero-overlay"></view>
+        <view class="hero-content">
+          <template is="brand" />
+          <image class="hero-avatar" src="{{avatarUrl}}" mode="aspectFill" binderror="onAvatarError"></image>
+          <text class="hero-title">{{greetingText}}，{{employeeName}}</text>
+          <text class="hero-sub">欢迎使用食堂储值卡</text>
+        </view>
+      </view>
+
+      <view class="balance-card">
+        <view class="balance-label">
+          <text>账户余额</text>
+          <view class="inline-icon" bindtap="toggleBalance">
+            <view class="icon balance-eye {{balanceHidden ? 'ic-eyeOff-white' : 'ic-eye-white'}}"></view>
+          </view>
+        </view>
+        <text class="balance-value">{{balanceHidden ? '••••' : balanceText}}</text>
+        <view class="balance-bottom">
+          <view class="status balance-status {{accountStatusClass}}">
+            <view class="status-dot"></view>
+            <text>{{accountStatusText}}</text>
+          </view>
+          <view class="recharge-link" bindtap="openRecharge">
+            <text>线下充值说明</text>
+            <view class="icon recharge-arrow ic-arrow-dark"></view>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{modes.payment_code}}" class="qr-entry" bindtap="switchView" data-view="qr">
+        <view class="qr-entry-icon"><view class="icon entry-icon ic-qr-blue"></view></view>
+        <view class="qr-entry-text">
+          <text class="qr-entry-title">出示就餐码</text>
+          <text class="qr-entry-desc">扫码后完成餐费消费</text>
+        </view>
+        <view class="entry-arrow"><view class="icon entry-arrow-icon ic-arrow-white"></view></view>
+      </view>
+
+      <view wx:if="{{modes.self_service}}" class="qr-entry" bindtap="switchView" data-view="self-service">
+        <view class="qr-entry-icon"><view class="icon entry-icon ic-wallet-blue"></view></view>
+        <view class="qr-entry-text">
+          <text class="qr-entry-title">自助消费</text>
+          <text class="qr-entry-desc">手机确认后从账户扣款</text>
+        </view>
+        <view class="entry-arrow"><view class="icon entry-arrow-icon ic-arrow-white"></view></view>
+      </view>
+
+      <view wx:if="{{!anyEntrance}}" class="surface meal-section">
+        <view class="section-heading"><text class="section-title">消费入口暂未开放</text></view>
+        <text class="subtle">食堂当前没有开放的消费模式，请联系管理员。</text>
+      </view>
+
+      <view class="quick-links">
+        <view class="quick-link" bindtap="switchView" data-view="ledger">
+          <view class="quick-icon mint"><view class="icon quick-icon-svg ic-list-white"></view></view>
+          <text class="quick-title">资金流水</text>
+          <text class="quick-desc">查看余额变化</text>
+        </view>
+        <view class="quick-link" bindtap="switchView" data-view="profile">
+          <view class="quick-icon blue"><view class="icon quick-icon-svg ic-person-white"></view></view>
+          <text class="quick-title">个人信息</text>
+          <text class="quick-desc">查看员工档案</text>
+        </view>
+      </view>
+
+      <view class="surface meal-section">
+        <view class="section-heading">
+          <text class="section-title">今日餐次</text>
+          <text class="section-note">以食堂实际供应为准</text>
+        </view>
+        <view wx:if="{{mealsPhase==='loading' || mealsPhase==='idle'}}" class="state-box section-state">
+          <view class="loading-ring"></view>
+          <text>正在读取餐次配置</text>
+        </view>
+        <view wx:elif="{{mealsPhase==='error'}}" class="state-box section-state">
+          <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+          <text class="notice-title">餐次暂不可用</text>
+          <text class="notice-text">{{mealsMessage}}</text>
+          <button class="outline-button" bindtap="retryMeals">重试</button>
+        </view>
+        <view wx:elif="{{meals.length}}" class="meal-list">
+          <view class="meal-item {{item.enabled ? '' : 'meal-disabled'}}" wx:for="{{meals}}" wx:key="code">
+            <text class="meal-name">{{item.name}}</text>
+            <text class="meal-time">{{item.timeText}}</text>
+            <text class="meal-price">{{item.priceText}}</text>
+          </view>
+        </view>
+        <view wx:else class="state-box section-state">
+          <text class="notice-title">暂无餐次配置</text>
+          <text class="notice-text">请等待管理员配置供应时间和餐费。</text>
+        </view>
+      </view>
+
+      <view class="surface recent-section">
+        <view class="section-heading">
+          <text class="section-title">最近资金流水</text>
+          <view class="text-button" bindtap="switchView" data-view="ledger">
+            <text>查看全部</text>
+            <view class="icon text-btn-arrow ic-arrow-dark"></view>
+          </view>
+        </view>
+        <view wx:if="{{ledgerPhase==='loading' || ledgerPhase==='idle'}}" class="state-box section-state">
+          <view class="loading-ring"></view>
+          <text>正在读取资金记录</text>
+        </view>
+        <view wx:elif="{{ledgerPhase==='error'}}" class="state-box section-state">
+          <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+          <text class="notice-title">资金记录暂不可用</text>
+          <text class="notice-text">{{ledgerMessage}}</text>
+          <button class="outline-button" bindtap="refreshLedger">重试</button>
+        </view>
+        <block wx:elif="{{recentRows.length}}">
+          <template is="transactionRows" data="{{rows: recentRows}}" />
+        </block>
+        <view wx:else class="state-box section-state">
+          <text class="notice-title">暂无资金流水</text>
+          <text class="notice-text">充值或消费后，记录会显示在这里。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 我的就餐码 -->
+    <view wx:elif="{{view==='qr'}}" class="page qr-page">
+      <view class="page-heading">
+        <text class="page-title">我的就餐码</text>
+        <text class="page-sub">在食堂终端前出示动态码</text>
+      </view>
+      <view class="surface code-card">
+        <block wx:if="{{payClosed}}">
+          <view class="payment-outcome">
+            <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+            <text class="outcome-title">就餐码消费已关闭</text>
+            <text class="outcome-text">{{payMessage || '食堂已关闭就餐码消费，请改用其他消费模式。'}}</text>
+            <button class="outline-button" bindtap="recheckPay">重新检查</button>
+          </view>
+        </block>
+        <block wx:else>
+          <view class="code-top">
+            <text>{{payAccountLabel}}</text>
+            <text>{{payStatusLabel}}</text>
+          </view>
+
+          <view wx:if="{{payState==='SUCCESS' && payResult}}" class="payment-outcome">
+            <image class="outcome-illustration" src="/assets/ui/success-illustration.png" mode="aspectFit"></image>
+            <text class="outcome-title">消费成功</text>
+            <text class="payment-amount">{{payAmountText}}</text>
+            <view class="detail-list">
+              <view class="detail-row">
+                <text class="detail-label">餐次</text>
+                <text class="detail-value">{{payMealText}}</text>
+              </view>
+              <view class="detail-row">
+                <text class="detail-label">时间</text>
+                <text class="detail-value">{{payTimeText}}</text>
+              </view>
+              <view class="detail-row">
+                <text class="detail-label">消费编号</text>
+                <text class="detail-value">{{payConsumptionNo}}</text>
+              </view>
+            </view>
+            <button class="primary-button full" bindtap="startAgainPay">再次出示就餐码</button>
+          </view>
+
+          <view wx:elif="{{payState==='PENDING' && payResult}}" class="payment-outcome">
+            <text class="outcome-title">确认再次消费</text>
+            <text class="outcome-text">本餐次已有一笔消费，请确认是否再次扣款。</text>
+            <text class="payment-amount">{{payAmountText}}</text>
+            <text class="outcome-text">{{payMealText}} · 请在 {{payDeadlineText}} 前确认</text>
+            <view class="payment-actions">
+              <button class="outline-button" bindtap="decidePay" data-decision="cancel" disabled="{{payDeciding}}">取消</button>
+              <button class="primary-button" bindtap="decidePay" data-decision="confirm" disabled="{{payDeciding || payPendingExpired}}">{{payDeciding ? '正在处理…' : '确认扣款'}}</button>
+            </view>
+          </view>
+
+          <view wx:elif="{{payState==='FAILED' && payResult}}" class="payment-outcome">
+            <text class="outcome-title">本次消费未完成</text>
+            <text class="outcome-text">{{payFailureText}}</text>
+            <button class="primary-button full" bindtap="startAgainPay">重新出示就餐码</button>
+          </view>
+
+          <block wx:elif="{{payValidToken}}">
+            <canvas type="2d" id="paymentQr" class="real-qr"></canvas>
+            <text class="code-name">{{employeeName}}</text>
+            <text class="code-hint">请将屏幕对准扫码枪</text>
+            <view class="refresh-line">
+              <text>{{paySeconds > 0 ? paySeconds + ' 秒后更新' : '正在更新'}}</text>
+              <view class="refresh-btn {{paySeconds > 0 ? 'disabled' : ''}}" bindtap="refreshPayNow">刷新</view>
+            </view>
+          </block>
+
+          <view wx:elif="{{payRetryVisible}}" class="payment-outcome">
+            <text class="outcome-title">暂时无法获取就餐码</text>
+            <text class="outcome-text">{{payMessage}}</text>
+            <button class="outline-button" bindtap="retryPaySync">重试</button>
+          </view>
+
+          <view wx:else class="state-box code-state">
+            <view class="loading-ring"></view>
+            <text>正在获取就餐码</text>
+          </view>
+
+          <view class="alert alert-warn code-warn" wx:if="{{payMessage && payValidToken && payState !== 'SUCCESS' && payState !== 'FAILED'}}">{{payMessage}}</view>
+        </block>
+      </view>
+      <view class="surface qr-help">
+        <image class="qr-help-img" src="/assets/ui/phone-qr-illustration.png" mode="aspectFit"></image>
+        <view class="qr-help-text">
+          <text class="qr-help-title">使用就餐码</text>
+          <text class="qr-help-desc">打开手机屏幕，让食堂扫码枪读取上方动态码。核销结果会自动显示在此页。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 自助消费 -->
+    <view wx:elif="{{view==='self-service'}}" class="page self-service-page">
+      <view class="page-heading">
+        <text class="page-title">自助消费</text>
+        <text class="page-sub">在当前餐次从储值账户扣款</text>
+      </view>
+      <view class="surface code-card">
+        <view wx:if="{{ssConsumptionView}}" class="payment-outcome">
+          <image class="outcome-illustration" src="/assets/ui/success-illustration.png" mode="aspectFit"></image>
+          <text class="outcome-title">消费成功</text>
+          <text class="payment-amount">{{ssConsumptionView.amountText}}</text>
+          <view class="detail-list">
+            <view class="detail-row">
+              <text class="detail-label">餐次</text>
+              <text class="detail-value">{{ssConsumptionView.mealText}}</text>
+            </view>
+            <view class="detail-row">
+              <text class="detail-label">时间</text>
+              <text class="detail-value">{{ssConsumptionView.timeText}}</text>
+            </view>
+            <view class="detail-row">
+              <text class="detail-label">消费编号</text>
+              <text class="detail-value">{{ssConsumptionView.consumptionNo}}</text>
+            </view>
+          </view>
+          <button class="primary-button full" bindtap="ssConsumeAgain">再次消费</button>
+        </view>
+
+        <view wx:elif="{{ssPhase==='loading'}}" class="state-box code-state">
+          <view class="loading-ring"></view>
+          <text>正在读取本餐次信息</text>
+        </view>
+
+        <view wx:elif="{{ssPhase==='error'}}" class="payment-outcome">
+          <text class="outcome-title">暂时无法读取餐次</text>
+          <text class="outcome-text">{{ssMessage}}</text>
+          <button class="outline-button" bindtap="ssRecheck" disabled="{{ssBusy}}">重试</button>
+        </view>
+
+        <view wx:elif="{{ssPhase==='unavailable'}}" class="payment-outcome">
+          <text class="outcome-title">{{ssUnavailableTitle}}</text>
+          <text class="outcome-text">{{ssUnavailableSub}}</text>
+          <text wx:if="{{ssShowClosedHint}}" class="outcome-subtle">食堂已关闭自助消费，请改用出示就餐码。关闭前已完成的消费和退款记录仍然可以查询。</text>
+          <text wx:if="{{ssShowSuspendedHint}}" class="outcome-subtle">所有餐次都已暂停供应，请联系管理员开放后再来。</text>
+          <button class="outline-button full" bindtap="ssRecheck" disabled="{{ssBusy}}">重新检查</button>
+        </view>
+
+        <view wx:elif="{{ssPreview}}" class="payment-outcome">
+          <text class="outcome-title">{{ssPreview.mealTitle}}</text>
+          <text class="payment-amount">{{ssPreview.amountText}}</text>
+          <view class="detail-list">
+            <view class="detail-row">
+              <text class="detail-label">用餐人</text>
+              <text class="detail-value">{{employeeName}}</text>
+            </view>
+            <view class="detail-row">
+              <text class="detail-label">业务日期</text>
+              <text class="detail-value">{{ssPreview.businessDate}}</text>
+            </view>
+            <view class="detail-row">
+              <text class="detail-label">本餐次已消费</text>
+              <text class="detail-value">{{ssPreview.existingText}}</text>
+            </view>
+          </view>
+          <text wx:if="{{ssPreview.existingNote}}" class="outcome-note">{{ssPreview.existingNote}}</text>
+          <view wx:if="{{ssNotice}}" class="alert alert-warn outcome-alert">{{ssNotice}}</view>
+          <button class="primary-button full" bindtap="ssConfirm" disabled="{{ssBusy || !ssPreview.intent_id}}">{{ssBusy ? '正在处理…' : '确认扣款'}}</button>
+        </view>
+
+        <view wx:else class="state-box code-state">
+          <view class="loading-ring"></view>
+          <text>正在读取本餐次信息</text>
+        </view>
+      </view>
+
+      <view wx:if="{{!ssConsumptionView}}" class="surface qr-help">
+        <image class="qr-help-img" src="/assets/ui/phone-qr-illustration.png" mode="aspectFit"></image>
+        <view class="qr-help-text">
+          <text class="qr-help-title">自助消费说明</text>
+          <text class="qr-help-desc">进入本页会取消你尚未确认的扫码请求。只有点击“确认扣款”才会从储值账户扣除餐费，查看页面不会扣款。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 资金流水 -->
+    <view wx:elif="{{view==='ledger'}}" class="page ledger-page">
+      <view class="page-heading">
+        <text class="page-title">资金流水</text>
+        <text class="page-sub">查看每一笔余额变化</text>
+      </view>
+      <view class="surface ledger-card">
+        <view class="ledger-summary">
+          <text class="ledger-summary-label">当前账户余额</text>
+          <text class="ledger-summary-value">{{balanceText}}</text>
+        </view>
+        <view class="section-heading ledger-heading">
+          <text class="section-title">交易记录</text>
+          <view class="text-button" bindtap="refreshLedger">
+            <view class="icon refresh-icon ic-refresh-dark"></view>
+            <text>刷新</text>
+          </view>
+        </view>
+
+        <view wx:if="{{ledgerPhase==='loading' && !ledgerRows.length}}" class="state-box ledger-state">
+          <view class="loading-ring"></view>
+          <text>正在加载资金流水</text>
+        </view>
+        <view wx:elif="{{ledgerPhase==='error' && !ledgerRows.length}}" class="state-box ledger-state">
+          <view class="notice-symbol"><view class="icon notice-icon ic-alert-slate"></view></view>
+          <text class="notice-title">资金流水暂不可用</text>
+          <text class="notice-text">{{ledgerMessage}}</text>
+          <button class="outline-button" bindtap="refreshLedger">重试</button>
+        </view>
+        <block wx:elif="{{ledgerRows.length}}">
+          <view class="ledger-list">
+            <template is="transactionRows" data="{{rows: ledgerRows}}" />
+          </view>
+          <button wx:if="{{hasLedgerCursor}}" class="outline-button full more-button" bindtap="loadMoreLedger" disabled="{{ledgerPhase==='loading'}}">{{ledgerPhase==='loading' ? '正在加载…' : '加载更多'}}</button>
+          <view wx:if="{{ledgerPhase==='error'}}" class="alert alert-error ledger-error">{{ledgerMessage}}</view>
+        </block>
+        <view wx:else class="state-box ledger-state">
+          <text class="notice-title">暂无资金流水</text>
+          <text class="notice-text">充值或消费后，记录会显示在这里。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 个人信息 -->
+    <view wx:elif="{{view==='profile'}}" class="page profile-page">
+      <view class="page-heading">
+        <text class="page-title">个人信息</text>
+        <text class="page-sub">查看员工档案和账户状态</text>
+      </view>
+      <view class="surface profile-card">
+        <view class="profile-head">
+          <image class="profile-avatar" src="{{avatarUrl}}" mode="aspectFill" binderror="onAvatarError"></image>
+          <view class="profile-head-text">
+            <text class="profile-name">{{employeeName}}</text>
+            <text class="profile-meta">{{employeeNo}} · {{department}}</text>
+          </view>
+        </view>
+        <view class="detail-list profile-list">
+          <view class="detail-row">
+            <text class="detail-label">手机号</text>
+            <text class="detail-value">{{phoneText}}</text>
+          </view>
+          <view class="detail-row">
+            <text class="detail-label">员工编号</text>
+            <text class="detail-value">{{employeeNo}}</text>
+          </view>
+          <view class="detail-row">
+            <text class="detail-label">部门</text>
+            <text class="detail-value">{{department}}</text>
+          </view>
+          <view class="detail-row">
+            <text class="detail-label">员工状态</text>
+            <view class="status {{employeeStatusClass}}">
+              <view class="status-dot"></view>
+              <text>{{employeeStatusText}}</text>
+            </view>
+          </view>
+          <view class="detail-row">
+            <text class="detail-label">账户状态</text>
+            <view class="status {{accountStatusClass}}">
+              <view class="status-dot"></view>
+              <text>{{accountStatusText}}</text>
+            </view>
+          </view>
+        </view>
+        <view class="profile-actions">
+          <button class="outline-button full" bindtap="goChangePassword">
+            <view class="icon btn-icon ic-lock-dark"></view>
+            <text>修改登录密码</text>
+          </button>
+          <button class="danger-button full" bindtap="logout" disabled="{{logoutBusy}}">
+            <view class="icon btn-icon ic-logout-red"></view>
+            <text>{{logoutBusy ? '正在退出…' : '退出登录'}}</text>
+          </button>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 底部导航 -->
+  <view class="bottom-nav">
+    <view class="nav-item {{view==='home' ? 'active' : ''}}" bindtap="switchView" data-view="home">
+      <view class="icon nav-icon {{view==='home' ? 'ic-home-active' : 'ic-home-muted'}}"></view>
+      <text>首页</text>
+    </view>
+    <view class="nav-item {{view==='qr' ? 'active' : ''}}" bindtap="switchView" data-view="qr">
+      <view class="icon nav-icon {{view==='qr' ? 'ic-qr-active' : 'ic-qr-muted'}}"></view>
+      <text>就餐码</text>
+    </view>
+    <view class="nav-item {{view==='ledger' ? 'active' : ''}}" bindtap="switchView" data-view="ledger">
+      <view class="icon nav-icon {{view==='ledger' ? 'ic-list-active' : 'ic-list-muted'}}"></view>
+      <text>记录</text>
+    </view>
+    <view class="nav-item {{view==='profile' ? 'active' : ''}}" bindtap="switchView" data-view="profile">
+      <view class="icon nav-icon {{view==='profile' ? 'ic-person-active' : 'ic-person-muted'}}"></view>
+      <text>我的</text>
+    </view>
+  </view>
+
+  <!-- 线下充值说明 -->
+  <view wx:if="{{rechargeOpen}}" class="modal-backdrop" bindtap="closeRecharge">
+    <view class="modal" catchtap="noop">
+      <view class="modal-icon"><view class="icon modal-icon-svg ic-wallet-blue"></view></view>
+      <text class="modal-title">线下充值</text>
+      <text class="modal-text">请联系管理员，在线下完成现金或转账收款。管理员登记充值后，余额会更新，并在资金流水中留下记录。</text>
+      <button class="primary-button full" bindtap="closeRecharge">知道了</button>
+    </view>
+  </view>
+</view>

@@ -95,6 +95,74 @@ func TestAdminExportsUseListFiltersAndIncludeAllMatches(t *testing.T) {
 	}
 }
 
+func TestTransactionExportIncludesMealColumns(t *testing.T) {
+	e := newEnv(t)
+	e.selfServiceRequiresMeal()
+	worker := e.newEmployee("EXP-MEAL-001", "13900000201", "导出餐次")
+	e.recharge(worker.id, 10000, "EXP-MEAL-R")
+
+	preview := e.openSelfService(worker.session)
+	_, outcome := e.confirmSelfService(worker.session, preview.IntentID)
+	if outcome.Status != "SUCCESS" || outcome.Consumption == nil {
+		t.Fatalf("create self-service consumption: %+v", outcome)
+	}
+	consumeID := outcome.Consumption.TransactionID
+	e.refund(consumeID)
+	e.postManualSupply(worker.id, "EXP-MEAL-M", "2026-08-05", 1200)
+
+	var balance int64
+	if err := e.db.QueryRowContext(t.Context(),
+		`SELECT balance FROM accounts WHERE employee_id=?`, worker.id).Scan(&balance); err != nil {
+		t.Fatalf("read balance fixture: %v", err)
+	}
+	if _, err := e.db.ExecContext(t.Context(), `INSERT INTO transactions
+		(transaction_no,account_id,type,amount,before_balance,after_balance,administrator_id,terminal_id,business_type,business_id,idempotency_key,reason,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"EXP-MEAL-LEGACY", e.accountID(worker.id), "CONSUME", int64(-1500), balance, balance-1500,
+		nil, "legacy-terminal", "MEAL_PERIOD", "2026-08-01|DINNER", "export-legacy-meal-1", nil,
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("insert legacy meal transaction: %v", err)
+	}
+
+	rows := exportCSV(t, e, fmt.Sprintf("/api/admin/exports/transactions?employee_id=%d", worker.id), http.StatusOK)
+	wantHeader := []string{"transaction_no", "type", "amount_cents", "before_balance_cents", "after_balance_cents",
+		"business_type", "business_id", "created_at", "meal_code", "meal_name", "business_date"}
+	if len(rows) == 0 || len(rows[0]) != len(wantHeader) {
+		t.Fatalf("transaction export header = %+v, want %d columns", rows, len(wantHeader))
+	}
+	for index, column := range wantHeader {
+		if rows[0][index] != column {
+			t.Fatalf("transaction export column %d = %q, want %q", index, rows[0][index], column)
+		}
+	}
+	if len(rows) != 6 { // header + recharge, self-service consume, refund, manual supply, legacy
+		t.Fatalf("transaction export returned %d lines, want 6: %+v", len(rows), rows)
+	}
+	byBusinessType := make(map[string][]string, len(rows)-1)
+	for _, row := range rows[1:] {
+		byBusinessType[row[5]] = row
+	}
+	check := func(businessType, code, name, date string) {
+		t.Helper()
+		row, ok := byBusinessType[businessType]
+		if !ok {
+			t.Fatalf("transaction export omitted %s row: %+v", businessType, rows)
+		}
+		if row[8] != code || row[9] != name || row[10] != date {
+			t.Fatalf("%s meal columns = %q,%q,%q, want %q,%q,%q", businessType,
+				row[8], row[9], row[10], code, name, date)
+		}
+	}
+	check("SELF_SERVICE", defaultMealCode, defaultMealName, preview.BusinessDate)
+	check("CONSUME", defaultMealCode, defaultMealName, preview.BusinessDate) // refund row borrows the original
+	check("MANUAL_SUPPLY", defaultMealCode, "", "2026-08-05")
+	check("MEAL_PERIOD", "DINNER", "", "2026-08-01")
+	check("RECEIPT", "", "", "")
+	if byBusinessType["CONSUME"][1] != "REFUND" {
+		t.Fatalf("refund export row has unexpected type: %+v", byBusinessType["CONSUME"])
+	}
+}
+
 func TestAdminReconciliationExportFiltersDateAndRequiresAdmin(t *testing.T) {
 	e := newEnv(t)
 	date := time.Now().In(e.location).Format("2006-01-02")

@@ -1,0 +1,27 @@
+<template name="brand">
+  <view class="brand" bindtap="onBrandTap">
+    <image class="brand-logo" src="/assets/ui/app-logo.png" mode="aspectFit"></image>
+    <view class="brand-text">
+      <text class="brand-name">食堂储值卡</text>
+      <text class="brand-sub">消费系统</text>
+    </view>
+  </view>
+</template>
+
+<template name="transactionRows">
+  <view class="transaction-list">
+    <view class="transaction-row" wx:for="{{rows}}" wx:key="id" bindtap="onCopyTransaction" data-copy="{{item.copyText}}" hover-class="transaction-row-hover">
+      <view class="transaction-symbol {{item.positive ? 'positive' : ''}}">
+        <view class="icon transaction-icon {{item.positive ? 'ic-wallet-green' : 'ic-list-orange'}}"></view>
+      </view>
+      <view class="transaction-info">
+        <text class="transaction-title">{{item.title}}</text>
+        <text class="transaction-summary">{{item.summary}}</text>
+      </view>
+      <view class="transaction-amount">
+        <text class="transaction-value {{item.positive ? 'positive' : ''}}">{{item.amountText}}</text>
+        <text class="transaction-balance">{{item.balanceText}}</text>
+      </view>
+    </view>
+  </view>
+</template>

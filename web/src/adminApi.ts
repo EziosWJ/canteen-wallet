@@ -1,7 +1,7 @@
 // The page-facing and admin-facing clients describe the same two entrances, so
 // ConsumptionModes is declared once in api.ts and re-exported here for the
 // admin modules that already depend on this file.
-import type { ConsumptionModes } from './api';
+import type { ConsumptionModes, MealSnapshot } from './api';
 
 export type { ConsumptionModes };
 
@@ -75,7 +75,7 @@ export type AdminTransaction = {
   current_balance_cents?: number;
   account_status?: string;
   employee_status?: string;
-  meal_snapshot?: { source?: string; meal_code?: string; meal_name?: string | null; business_date?: string; amount_cents?: number } | null;
+  meal_snapshot?: MealSnapshot | null;
   recharge_receipt?: { id: number; receipt_ref: string; amount_cents: number; collected_at: string; payment_method: string } | null;
   entered_by?: { id: number; username: string } | null;
   payout_status?: string;

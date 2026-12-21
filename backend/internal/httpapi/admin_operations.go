@@ -548,11 +548,36 @@ func listTransactions(ctx context.Context, db *sql.DB, cursor int64, limit int, 
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
+	// The pool has a single connection (store.Open), so release the rows
+	// before the snapshot lookup opens its own queries.
+	rows.Close()
 	hasMore := len(items) > limit
 	if hasMore {
 		items = items[:limit]
 	}
+	snapshots, err := loadMealSnapshots(ctx, db, adminTransactionIDs(items))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, item := range items {
+		id, _ := item["id"].(int64)
+		if snapshot, ok := snapshots[id]; ok {
+			item["meal_snapshot"] = snapshot
+		} else {
+			item["meal_snapshot"] = nil
+		}
+	}
 	return items, hasMore, nil
+}
+
+func adminTransactionIDs(items []map[string]any) []int64 {
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		if id, ok := item["id"].(int64); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 type adminTransactionScanner interface{ Scan(...any) error }
@@ -620,18 +645,12 @@ func getAdminTransaction(ctx context.Context, db *sql.DB, id int64) (map[string]
 	}
 	var balance, withdrawalID int64
 	var accountStatus, employeeStatus string
-	var detailKind, businessType string
-	var mealCode, mealName, businessDate sql.NullString
-	var mealAmount sql.NullInt64
-	var manualMealCode, manualBusinessDate sql.NullString
-	var manualMealAmount sql.NullInt64
+	var detailKind string
 	var receiptID, receiptAmount sql.NullInt64
 	var receiptRef, collectedAt, paymentMethod sql.NullString
 	var enteredByID sql.NullInt64
 	var enteredByName sql.NullString
-	err = db.QueryRowContext(ctx, `SELECT a.balance,a.status,e.status,t.type,t.business_type,
-		d.meal_code,d.meal_name,d.business_date,d.amount_cents,
-		ms.meal_code,ms.business_date,ms.amount_cents,
+	err = db.QueryRowContext(ctx, `SELECT a.balance,a.status,e.status,t.type,
 		rc.id,rc.receipt_ref,rc.amount_cents,rc.collected_at,rc.payment_method,
 		entered.id,entered.username,
 		COALESCE((SELECT w.id FROM transactions w JOIN payout_receipts p ON p.withdrawal_transaction_id=w.id
@@ -639,13 +658,9 @@ func getAdminTransaction(ctx context.Context, db *sql.DB, id int64) (map[string]
 			AND (w.related_transaction_id=t.id OR (w.related_transaction_id IS NULL AND w.id>t.id))
 			ORDER BY w.id LIMIT 1),0)
 		FROM transactions t JOIN accounts a ON a.id=t.account_id JOIN employees e ON e.id=a.employee_id
-		LEFT JOIN consumption_details d ON d.transaction_id=t.id
-		LEFT JOIN manual_supplies ms ON ms.transaction_id=t.id AND ms.status='POSTED' AND t.type='CONSUME' AND t.business_type='MANUAL_SUPPLY'
 		LEFT JOIN recharge_receipts rc ON rc.recharge_transaction_id=CASE WHEN t.type='RECHARGE' THEN t.id WHEN t.type='RECHARGE_REVERSAL' THEN t.related_transaction_id ELSE 0 END
 		LEFT JOIN administrators entered ON entered.id=t.administrator_id
-		WHERE t.id=?`, id).Scan(&balance, &accountStatus, &employeeStatus, &detailKind, &businessType,
-		&mealCode, &mealName, &businessDate, &mealAmount,
-		&manualMealCode, &manualBusinessDate, &manualMealAmount,
+		WHERE t.id=?`, id).Scan(&balance, &accountStatus, &employeeStatus, &detailKind,
 		&receiptID, &receiptRef, &receiptAmount, &collectedAt, &paymentMethod,
 		&enteredByID, &enteredByName, &withdrawalID)
 	if err != nil {
@@ -655,14 +670,12 @@ func getAdminTransaction(ctx context.Context, db *sql.DB, id int64) (map[string]
 	item["account_status"] = accountStatus
 	item["employee_status"] = employeeStatus
 	item["meal_snapshot"] = nil
-	if detailKind == "CONSUME" {
-		if mealCode.Valid {
-			item["meal_snapshot"] = map[string]any{"source": businessType, "meal_code": mealCode.String, "meal_name": mealName.String, "business_date": businessDate.String, "amount_cents": mealAmount.Int64}
-		} else if manualMealCode.Valid {
-			// Manual supply records persist code/date/amount, but never stored a
-			// meal name. Do not infer that historical name from current meal config.
-			item["meal_snapshot"] = map[string]any{"source": businessType, "meal_code": manualMealCode.String, "meal_name": nil, "business_date": manualBusinessDate.String, "amount_cents": manualMealAmount.Int64}
-		}
+	snapshots, err := loadMealSnapshots(ctx, db, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	if snapshot, ok := snapshots[id]; ok {
+		item["meal_snapshot"] = snapshot
 	}
 	item["recharge_receipt"] = nil
 	if receiptID.Valid {

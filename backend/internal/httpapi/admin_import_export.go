@@ -296,9 +296,34 @@ func adminImportExportRoutes(admin *http.ServeMux, db *sql.DB, employeeService *
 			args = append(args, "", "", "", "", "", "", "", "")
 		case "transactions":
 			allowed["employee_id"], allowed["type"], allowed["from"], allowed["to"] = true, true, true, true
-			query = `SELECT t.transaction_no,t.type,t.amount,t.before_balance,t.after_balance,t.business_type,t.business_id,t.created_at FROM transactions t JOIN accounts a ON a.id=t.account_id JOIN employees e ON e.id=a.employee_id
+			// Refunds borrow the meal identity of the original consumption. The
+			// historical "date|meal_code" business ID is the last resort, and only
+			// consumption_details ever stored a display name.
+			query = `SELECT t.transaction_no,t.type,t.amount,t.before_balance,t.after_balance,t.business_type,t.business_id,t.created_at,
+				CASE WHEN t.type IN ('CONSUME','REFUND') THEN
+					COALESCE(d.meal_code,
+						CASE WHEN COALESCE(src.business_type,t.business_type)='MANUAL_SUPPLY' THEN ms.meal_code END,
+						CASE WHEN COALESCE(src.business_type,t.business_type) IN ('MEAL_PERIOD','SELF_SERVICE')
+							AND instr(COALESCE(src.business_id,t.business_id),'|')>0
+							THEN substr(COALESCE(src.business_id,t.business_id),instr(COALESCE(src.business_id,t.business_id),'|')+1) END,
+						'')
+					ELSE '' END,
+				CASE WHEN t.type IN ('CONSUME','REFUND') THEN COALESCE(d.meal_name,'') ELSE '' END,
+				CASE WHEN t.type IN ('CONSUME','REFUND') THEN
+					COALESCE(d.business_date,
+						CASE WHEN COALESCE(src.business_type,t.business_type)='MANUAL_SUPPLY' THEN ms.business_date END,
+						CASE WHEN COALESCE(src.business_type,t.business_type) IN ('MEAL_PERIOD','SELF_SERVICE')
+							AND instr(COALESCE(src.business_id,t.business_id),'|')>0
+							THEN substr(COALESCE(src.business_id,t.business_id),1,instr(COALESCE(src.business_id,t.business_id),'|')-1) END,
+						'')
+					ELSE '' END
+				FROM transactions t JOIN accounts a ON a.id=t.account_id JOIN employees e ON e.id=a.employee_id
+				LEFT JOIN transactions src ON src.id=t.related_transaction_id AND t.type='REFUND'
+				LEFT JOIN consumption_details d ON d.transaction_id=COALESCE(src.id,t.id) AND t.type IN ('CONSUME','REFUND')
+				LEFT JOIN manual_supplies ms ON ms.receipt_ref=COALESCE(src.business_id,t.business_id) AND ms.status='POSTED'
+					AND COALESCE(src.business_type,t.business_type)='MANUAL_SUPPLY' AND t.type IN ('CONSUME','REFUND')
 				WHERE (?=0 OR e.id=?) AND (?='' OR t.type=?) AND (?='' OR t.created_at>=?) AND (?='' OR t.created_at<?) ORDER BY t.id`
-			header = []string{"transaction_no", "type", "amount_cents", "before_balance_cents", "after_balance_cents", "business_type", "business_id", "created_at"}
+			header = []string{"transaction_no", "type", "amount_cents", "before_balance_cents", "after_balance_cents", "business_type", "business_id", "created_at", "meal_code", "meal_name", "business_date"}
 			args = append(args, int64(0), int64(0), "", "", "", "", "", "")
 		case "reconciliation":
 			allowed["business_date"], allowed["from"], allowed["to"] = true, true, true

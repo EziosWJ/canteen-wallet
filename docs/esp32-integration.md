@@ -275,4 +275,5 @@ flowchart TD
 ## 11. 参考资料
 
 - [通用终端 API](terminal-api.md)：包含 curl 调用及其他辅助查询接口。
+- [ESP32-S3 食堂终端固件](../firmware/esp32/README.md)：完整的 ESP-IDF v6.1 实现，包含 TTL 扫码枪驱动、WiFi 配网、OLED 显示、状态灯与语音反馈、心跳和待确认轮询；现场使用说明见[食堂终端使用说明](../firmware/esp32/docs/user-guide.md)。
 - [Arduino ESP32 协议调用示例](../examples/esp32-terminal/esp32-terminal.ino)：演示扫码 HTTP 请求与 HTTPS CA 配置；仅为协议示例，不包含 TTL 扫码枪驱动、JSON 业务状态处理、心跳或完整恢复流程，尚未在真实 ESP32 上编译、烧录验证。

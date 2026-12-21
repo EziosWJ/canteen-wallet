@@ -52,6 +52,16 @@ export type PaymentPresentation = {
   result?: ConsumptionResult;
 };
 
+/** The meal a consumption belongs to, snapshotted when the money moved. A
+ * refund carries the snapshot of the consumption it points back to. */
+export type MealSnapshot = {
+  source: string;
+  meal_code: string;
+  meal_name: string | null;
+  business_date: string;
+  amount_cents: number;
+};
+
 export type Transaction = {
   id: number;
   transaction_no: string;
@@ -60,6 +70,7 @@ export type Transaction = {
   balance_after_cents: number;
   created_at: string;
   related_transaction_id?: number | null;
+  meal_snapshot?: MealSnapshot | null;
 };
 
 export type TransactionPage = { items: Transaction[]; next_cursor: string | null };

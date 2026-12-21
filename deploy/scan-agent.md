@@ -63,4 +63,4 @@ Agent 启动即发送心跳，之后每 10 秒发送；待确认消费每 2 秒�
 
 旧终端只有凭据哈希，升级后原 key 仍可用，后台不能还原其原文；可继续使用原文件，或在后台重置取得新 key。CLI `provision-terminal` 保留为备用，新创建凭据也可从后台取回。
 
-自制客户端与 ESP32 调用方式见 [终端 API](../docs/terminal-api.md)。
+自制客户端、ESP32 固件与调用方式见 [终端 API](../docs/terminal-api.md)、[ESP32 接入文档](../docs/esp32-integration.md) 和 [ESP32 终端固件](../firmware/esp32/README.md)。
