@@ -52,11 +52,12 @@ func terminalRoutes(mux *http.ServeMux, service *terminal.Service) {
 			if !decodeJSON(w, r, 1024, &input) {
 				return
 			}
-			if err := service.Heartbeat(r.Context(), id, input.ScannerStatus, input.VoiceStatus); err != nil {
+			result, err := service.Heartbeat(r.Context(), id, input.ScannerStatus, input.VoiceStatus)
+			if err != nil {
 				terminalResult(w, terminal.Result{}, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+			writeJSON(w, http.StatusOK, result)
 		case "/api/v1/terminal/pending":
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")

@@ -594,7 +594,7 @@ function AdminConsole({ session, onSession, initialState, onInitialStateConsumed
           {state.error && <ErrorBox retry={() => void load()}>{state.error}</ErrorBox>}{state.busy && !state.data ? <Loading/> : <MealConfiguration meals={mealDraft ?? meals.map(mealToDraft)} savedMeals={meals} busy={busy} loading={state.busy} error={state.error} onChange={setMealDraft} onDiscard={() => setMealDraft(meals.map(mealToDraft))} onSave={async draft => {
             const saved = await adminApi.updateMeals(session, draft.map(draftToMeal));
             setMeals(saved.meal_periods || []); setMealDraft((saved.meal_periods || []).map(mealToDraft));
-            setNotice('早餐、午餐和晚餐配置已一次保存。');
+            setNotice('早餐、午餐和晚餐配置已一次保存，终端将在约 10 秒内通过心跳自动同步。');
           }}/>}</Panel>}
         {section === 'modes' && <Panel title="消费模式" description="决定员工可以使用哪些消费入口；修改立即生效并写入审计记录。">
           {state.error && <ErrorBox retry={() => void load()}>{state.error}</ErrorBox>}{state.busy && !state.data ? <Loading/> : modes ? <ConsumptionModeForm modes={modes} busy={busy} onSubmit={next => runAction(async () => { const saved = await adminApi.updateConsumptionModes(session, next); setModes(saved); }, '消费模式已更新，立即生效。')}/> : null}

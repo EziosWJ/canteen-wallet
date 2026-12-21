@@ -81,6 +81,26 @@ type Event struct {
 	CreatedAt  string `json:"created_at"`
 }
 
+// MealPeriod is the meal schedule sent to terminals in the heartbeat response.
+// It deliberately omits the price: terminals only need to know when scanning is
+// allowed and which meal periods are currently open for service.
+type MealPeriod struct {
+	Code      string `json:"code"`
+	Name      string `json:"name"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// HeartbeatResult is the heartbeat response body. MealPeriods carries the
+// current administrator-configured schedule so a terminal updates its local
+// meal-hour filtering on every heartbeat instead of relying on firmware
+// defaults.
+type HeartbeatResult struct {
+	Status      string       `json:"status"`
+	MealPeriods []MealPeriod `json:"meal_periods,omitempty"`
+}
+
 type scanContext struct {
 	terminalID, token, date, mealCode string
 	employeeID, tokenID, firstEventID int64
@@ -126,12 +146,33 @@ func (s *Service) Authenticate(ctx context.Context, credential string) (string, 
 	return id, err
 }
 
-func (s *Service) Heartbeat(ctx context.Context, id, scanner, voice string) error {
+func (s *Service) Heartbeat(ctx context.Context, id, scanner, voice string) (HeartbeatResult, error) {
 	if len(scanner) > 32 || len(voice) > 32 || scanner == "" || voice == "" {
-		return ErrInvalidRequest
+		return HeartbeatResult{}, ErrInvalidRequest
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE terminals SET last_seen_at = ?, scanner_status = ?, voice_status = ?, database_status='READY' WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), scanner, voice, id)
-	return err
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	result := HeartbeatResult{Status: "ok"}
+	if s.meals == nil {
+		return result, nil
+	}
+	periods, err := s.meals.List(ctx)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	result.MealPeriods = make([]MealPeriod, 0, len(periods))
+	for _, period := range periods {
+		result.MealPeriods = append(result.MealPeriods, MealPeriod{
+			Code:      period.Code,
+			Name:      period.Name,
+			StartTime: period.StartTime,
+			EndTime:   period.EndTime,
+			Enabled:   period.Enabled,
+		})
+	}
+	return result, nil
 }
 
 func (s *Service) Scan(ctx context.Context, terminalID, token string) (Result, error) {

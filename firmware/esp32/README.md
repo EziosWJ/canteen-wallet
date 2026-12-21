@@ -8,8 +8,8 @@
 - WiFi 配网：无凭证时开启开放热点 `ESP32-Config`，手机连接后访问 `http://192.168.4.1` 配置 WiFi（支持强制门户自动弹出、扫描周边 WiFi），同时填写服务端地址和终端 key
 - 连接成功后保存凭证和终端配置到 NVS 并关闭配网热点；重启后自动连接路由器，掉线自动重连
 - 扫码上报：读取 `pmt_...` 就餐码后调用 `POST /api/v1/terminal/scan`，按 HTTP 状态和业务 `status`（`SUCCESS` / `FAILED` / `PENDING`）处理结果；`PENDING` 时轮询待确认请求直到拿到最终结果
-- 心跳：联网后立即发送一次，此后每 10 秒调用 `POST /api/v1/terminal/heartbeat`，上报扫码枪和语音模块状态
-- 就餐时段判断：联网后通过 SNTP 校时（UTC+8），默认早餐 06:00–09:00、午餐 11:00–14:00、晚餐 17:00–20:00；时段外扫码本地拦截，不上报服务端，屏幕显示「未到就餐时间」并播放对应语音
+- 心跳：联网后立即发送一次，此后每 10 秒调用 `POST /api/v1/terminal/heartbeat`，上报扫码枪和语音模块状态，并从响应 `meal_periods` 同步后台最新餐次时段
+- 就餐时段判断：联网后通过 SNTP 校时（UTC+8），每次心跳同步后台“餐次配置”中的最新时段与暂停状态（修改后最多约 10 秒生效）；尚未同步时使用固件默认早餐 06:00–09:00、午餐 11:00–14:00、晚餐 17:00–20:00；不在启用时段内或全部暂停时扫码本地拦截，不上报服务端，屏幕显示「未到就餐时间」并播放对应语音
 - 结果反馈：成功绿灯、失败红灯、待确认黄灯慢闪、结果未确认红灯快闪、未到就餐时间黄灯常亮；可选语音播报（曲目号由 Kconfig 配置，默认 2/4/1/3/5，设为 0 可不播报）
 - 重新配网：运行中用扫码枪扫管理码 `wifi_reset`（或长按 **BOOT** 键 3 秒），清除配网信息并重启，重新进入配网模式（不清除终端配置）
 - RGB 状态指示：配网中蓝色慢闪、连接中黄色、连接成功绿色、掉线橙色慢闪、错误红色快闪
@@ -134,6 +134,8 @@ Content-Type: application/json
 
 `voice_status` 在音频模块从未应答时为 `UNAVAILABLE`。心跳成功只代表设备在线，不代表任何消费成功。
 
+心跳响应中的 `meal_periods` 是后台当前餐次配置（`code`、`name`、`start_time`、`end_time`、`enabled`，不含餐费价格）。设备每次心跳成功后立即用它整体替换本地就餐时段，因此管理员在后台“餐次配置”中修改时间或暂停/开启供应后，约 10 秒内生效，无需重启设备或重新烧录固件。响应缺少该字段（旧版服务端）或格式无效时保留当前配置。
+
 ### HTTPS 与超时
 
 - 支持 `http://` 和 `https://`；HTTPS 使用 ESP-IDF 内置 CA 证书包校验证书链和域名，应填写与证书 CN/SAN 一致的主机名，不要用 IP。
@@ -142,7 +144,9 @@ Content-Type: application/json
 
 ### 就餐时段
 
-设备联网后通过 SNTP 校准时间（默认 `ntp.aliyun.com`，UDP 123），按固定 **UTC+8** 计算当前时间：
+设备联网后通过 SNTP 校准时间（默认 `ntp.aliyun.com`，UDP 123），按固定 **UTC+8** 计算当前时间。当前生效时段以服务端后台“餐次配置”为准，通过心跳响应 `meal_periods` 实时同步（支持分钟精度，且可单独暂停某个餐次）；只有 `enabled=true` 的时段允许扫码，全部餐次暂停时本地拦截并提示「食堂当前未开放供餐」。
+
+尚未成功同步服务端配置时（刚上电、从未收到 `meal_periods`，或离线），设备使用固件默认时段：
 
 | 餐次 | 默认时段 |
 | --- | --- |
@@ -151,10 +155,11 @@ Content-Type: application/json
 | 晚餐 | 17:00–20:00 |
 
 - 时段为左闭右开（含开始时刻、不含结束时刻，例如 09:00 整已不算早餐）。
-- 时段和 SNTP 服务器在 `idf.py menuconfig` → `Canteen Terminal` 中用 `CANTEEN_MEAL_*`、`CANTEEN_SNTP_SERVER` 配置。
-- 非就餐时段扫码：设备**本地拦截，不上报服务端**，OLED 显示「未到就餐时间」和供餐时段，黄灯常亮 2 秒，播放曲目 5（`assets/voice/0005.mp3`，内容「未到就餐时间」）。
+- 固件默认时段和 SNTP 服务器可在 `idf.py menuconfig` → `Canteen Terminal` 中用 `CANTEEN_MEAL_*`、`CANTEEN_SNTP_SERVER` 配置；联网同步成功后以服务端配置为准。
+- 非就餐时段或全部餐次暂停时扫码：设备**本地拦截，不上报服务端**，OLED 显示「未到就餐时间」和当前供餐时段（全部暂停时显示「食堂当前未开放供餐」），黄灯常亮 2 秒，播放曲目 5（`assets/voice/0005.mp3`，内容「未到就餐时间」）。
 - 尚未完成校时（刚上电还没同步成功、或网络无法访问 NTP 服务器）时不拦截，按原流程上报，由服务端判断；日志会打印 `meal_time` 和 `SNTP synced` 便于排查。
 - 若现场网络不能访问公网 SNTP，请把 `CANTEEN_SNTP_SERVER` 改成内网可访问的 NTP 服务器，否则时段判断不会生效。
+- 同步成功或配置变化时日志会打印 `meal_time: meal schedule updated from server: ...`，可用于核实设备已收到最新时段。
 
 ### 语音提示音
 
@@ -167,7 +172,7 @@ Content-Type: application/json
 | `CANTEEN_VOICE_TRACK_FAILED_OTHER` | 服务端返回 `FAILED` 但非余额不足（无效就餐码、就餐码过期、无可用餐次等） | 3 |
 | `CANTEEN_VOICE_TRACK_PENDING` | 服务端返回 `PENDING` | 1 |
 | `CANTEEN_VOICE_TRACK_UNCONFIRMED` | 断网、超时、HTTP 异常或响应无法解析 | 3 |
-| `CANTEEN_VOICE_TRACK_NOT_MEAL_TIME` | 非就餐时段扫码（本地拦截，不上报） | 5 |
+| `CANTEEN_VOICE_TRACK_NOT_MEAL_TIME` | 非就餐时段或全部餐次暂停时扫码（本地拦截，不上报） | 5 |
 
 曲目编号必须与音频模块存储介质中的文件编号一致，否则模块不会发声。
 
@@ -225,20 +230,20 @@ Content-Type: application/json
 | 红色常亮 1.5 s | 消费失败，或扫码内容不是有效就餐码 |
 | 黄色慢闪 2 s | 需要员工在手机确认再次消费 |
 | 红色快闪 1.5 s | 结果未确认（断网、超时、HTTP 异常或响应无法解析） |
-| 黄色常亮 2 s | 未到就餐时间（本地拦截，未上报服务端） |
+| 黄色常亮 2 s | 未到就餐时间或全部餐次暂停（本地拦截，未上报服务端） |
 
 ## 软件架构
 
 | 文件 | 职责 |
 | --- | --- |
 | [main/main.c](main/main.c) | 应用入口、按键/扫码枪/终端/配网初始化、BOOT 复位手势 |
-| [main/terminal.c](main/terminal.c) | 扫码队列、就餐时段本地拦截、`/scan`、`/heartbeat` 与 `/pending/{id}` HTTP 客户端、待确认轮询、结果解析、状态灯/语音反馈 |
-| [main/meal_time.c](main/meal_time.c) | SNTP 校时与就餐时段判断（UTC+8） |
+| [main/terminal.c](main/terminal.c) | 扫码队列、就餐时段本地拦截、`/scan`、`/heartbeat`（含 `meal_periods` 时段同步）与 `/pending/{id}` HTTP 客户端、待确认轮询、结果解析、状态灯/语音反馈 |
+| [main/meal_time.c](main/meal_time.c) | SNTP 校时、运行时就餐时段（Kconfig 默认值 + 心跳同步的服务端配置）与本地判断（UTC+8） |
 | [main/meal_time.h](main/meal_time.h) | 就餐时段接口 |
 | [main/terminal.h](main/terminal.h) | 终端客户端接口 |
 | [main/terminal_config.c](main/terminal_config.c) | 服务端地址与终端 key 的 NVS 读写、校验和内存缓存 |
 | [main/terminal_config.h](main/terminal_config.h) | 终端配置接口 |
-| [main/Kconfig.projbuild](main/Kconfig.projbuild) | 语音提示音曲目编号、就餐时段与 SNTP 服务器配置 |
+| [main/Kconfig.projbuild](main/Kconfig.projbuild) | 语音提示音曲目编号、默认就餐时段与 SNTP 服务器配置 |
 | [main/player.c](main/player.c) | UART0 初始化、协议组帧/校验、回包解析、播放状态与音量控制 |
 | [main/player.h](main/player.h) | 播放器接口 |
 | [main/button.c](main/button.c) | 多实例按键轮询、消抖、短按/长按/连发识别 |
@@ -333,6 +338,7 @@ idf.py -p COM8 flash monitor
 - 扫码请求超时可能发生在服务端扣款之后，设备只提示“结果未确认”，不会自动重发或离线补扣。
 - 语音提示音会打断当前播放内容；曲目号默认 2/4/3/1/3/5，设为 0 即关闭播报，需保证编号与音频模块内的文件一致（`assets/voice/0005.mp3` 为“未到就餐时间”）。
 - 设备没有电池 RTC，每次上电需联网后由 SNTP 校时；校时完成前扫码不做就餐时段拦截（按原流程上报）。SNTP 服务器不可达时同样不拦截。
+- 就餐时段由心跳响应 `meal_periods` 同步后台“餐次配置”，后台修改后约 10 秒内生效；尚未同步成功前使用 Kconfig 默认时段，离线时保留最后一次同步到的配置。
 - HTTPS 校验证书链和域名，但当前未开启 `CONFIG_MBEDTLS_HAVE_TIME_DATE`，不校验证书有效期。
 - 串口日志会打印完整扫码内容（含就餐码），终端 key 不会出现在日志中。
 

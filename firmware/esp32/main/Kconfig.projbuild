@@ -55,9 +55,13 @@ menu "Canteen Terminal"
             网络无法访问公网时，请改为现场可访问的 NTP 服务器。
 
     config CANTEEN_MEAL_BREAKFAST_START_HOUR
-        int "早餐开始时间（时）"
+        int "早餐开始时间（时，未同步服务端前的默认值）"
         range 0 23
         default 6
+        help
+            下面六个 CANTEEN_MEAL_* 选项是设备尚未从服务端同步餐次配置时使用的默认
+            就餐时段（UTC+8，左闭右开）。管理员在后台“餐次配置”中修改时间或暂停供应后，
+            设备会在下次心跳响应的 meal_periods 中收到最新配置并立即生效，无需重新编译固件。
 
     config CANTEEN_MEAL_BREAKFAST_END_HOUR
         int "早餐结束时间（时）"

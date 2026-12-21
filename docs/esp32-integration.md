@@ -188,10 +188,24 @@ Content-Type: application/json
 成功响应为 HTTP 200：
 
 ```json
-{"status":"ok"}
+{
+  "status": "ok",
+  "meal_periods": [
+    {"code":"BREAKFAST","name":"早餐","start_time":"06:00","end_time":"09:00","enabled":true},
+    {"code":"LUNCH","name":"午餐","start_time":"11:00","end_time":"14:00","enabled":true},
+    {"code":"DINNER","name":"晚餐","start_time":"17:00","end_time":"20:00","enabled":false}
+  ]
+}
 ```
 
 此处 `status` 为小写 `ok`，与消费结果的 `SUCCESS/FAILED/PENDING` 不同。
+
+`meal_periods` 是服务端当前生效的餐次配置，按 `start_time` 升序，供终端本地判断就餐时段：
+
+- 字段：`code`（`BREAKFAST` / `LUNCH` / `DINNER`）、`name`、`start_time`、`end_time`（`HH:MM`，时段左闭右开，`end_time` 可以是 `24:00`）、`enabled`（是否开放供应），不包含餐费价格。
+- 管理员在后台“餐次配置”中修改时间、价格或暂停/开启供应后，下一次心跳立即返回最新配置；终端应在每次心跳成功后用响应中的 `meal_periods` 整体替换本地时段，无需重启。心跳每 10 秒一次，因此修改最多约 10 秒后在终端生效。
+- 只有 `enabled=true` 的时段允许扫码；全部时段均为 `enabled=false` 时，食堂暂停供餐，终端应本地拦截并提示“食堂当前未开放供餐”（或交由服务端按 `MEALS_SUSPENDED` 拒绝）。
+- 旧版服务端可能不返回 `meal_periods`，终端应保持原有本地时段配置。
 
 ## 7. 启动与恢复联网
 

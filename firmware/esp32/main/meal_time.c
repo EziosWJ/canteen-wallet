@@ -3,11 +3,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "esp_netif.h"
+#include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
 
 /* 固定北京时间，不依赖 newlib 时区数据库 */
@@ -40,17 +42,19 @@
 
 static const char *TAG = "meal_time";
 
-typedef struct {
-    int start_hour;
-    int end_hour;
-} meal_window_t;
-
-/* 时段按 [start, end) 判断（整点小时，UTC+8） */
-static const meal_window_t s_windows[] = {
-    {CONFIG_CANTEEN_MEAL_BREAKFAST_START_HOUR, CONFIG_CANTEEN_MEAL_BREAKFAST_END_HOUR},
-    {CONFIG_CANTEEN_MEAL_LUNCH_START_HOUR, CONFIG_CANTEEN_MEAL_LUNCH_END_HOUR},
-    {CONFIG_CANTEEN_MEAL_DINNER_START_HOUR, CONFIG_CANTEEN_MEAL_DINNER_END_HOUR},
+/*
+ * 时段按 [start_minute, end_minute) 判断（UTC+8）。初始值是 Kconfig 默认时段，
+ * 便于尚未从服务端同步时离线拦截；心跳任务收到服务端 meal_periods 后整体替换。
+ * 心跳任务写，扫码与显示任务读，统一由 s_lock 保护。
+ */
+static meal_time_window_t s_windows[MEAL_TIME_MAX_WINDOWS] = {
+    {CONFIG_CANTEEN_MEAL_BREAKFAST_START_HOUR * 60, CONFIG_CANTEEN_MEAL_BREAKFAST_END_HOUR * 60},
+    {CONFIG_CANTEEN_MEAL_LUNCH_START_HOUR * 60, CONFIG_CANTEEN_MEAL_LUNCH_END_HOUR * 60},
+    {CONFIG_CANTEEN_MEAL_DINNER_START_HOUR * 60, CONFIG_CANTEEN_MEAL_DINNER_END_HOUR * 60},
 };
+static size_t s_window_count = 3;
+static bool s_remote_schedule;
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static void log_time_synced(struct timeval *tv)
 {
@@ -116,18 +120,60 @@ bool meal_time_get_local(int *hour, int *minute)
     return true;
 }
 
-static bool in_window(int64_t sec_of_day, int start_hour, int end_hour)
+static bool in_window(int minute_of_day, int start_minute, int end_minute)
 {
-    int64_t start = (int64_t)start_hour * 3600;
-    int64_t end = (int64_t)end_hour * 3600;
-    if (start == end) {
+    if (start_minute == end_minute) {
         return false;
     }
-    if (start < end) {
-        return sec_of_day >= start && sec_of_day < end;
+    if (start_minute < end_minute) {
+        return minute_of_day >= start_minute && minute_of_day < end_minute;
     }
     /* 跨午夜时段，例如 22:00-02:00 */
-    return sec_of_day >= start || sec_of_day < end;
+    return minute_of_day >= start_minute || minute_of_day < end_minute;
+}
+
+bool meal_time_set_schedule(const meal_time_window_t *windows, size_t count)
+{
+    if (count > MEAL_TIME_MAX_WINDOWS || (count > 0 && windows == NULL)) {
+        return false;
+    }
+
+    meal_time_window_t copy[MEAL_TIME_MAX_WINDOWS];
+    for (size_t i = 0; i < count; i++) {
+        if (windows[i].start_minute < 0 || windows[i].start_minute >= 1440 ||
+            windows[i].end_minute <= 0 || windows[i].end_minute > 1440 ||
+            windows[i].start_minute == windows[i].end_minute) {
+            return false;
+        }
+        copy[i] = windows[i];
+    }
+
+    bool changed;
+    portENTER_CRITICAL(&s_lock);
+    changed = !s_remote_schedule || count != s_window_count ||
+              (count > 0 && memcmp(copy, s_windows, count * sizeof(copy[0])) != 0);
+    if (count > 0) {
+        memcpy(s_windows, copy, count * sizeof(copy[0]));
+    }
+    s_window_count = count;
+    s_remote_schedule = true;
+    portEXIT_CRITICAL(&s_lock);
+
+    if (changed) {
+        char schedule[160];
+        meal_time_format_schedule(schedule, sizeof(schedule));
+        ESP_LOGI(TAG, "meal schedule updated from server: %s (%u open period(s))",
+                 schedule, (unsigned)count);
+    }
+    return true;
+}
+
+bool meal_time_uses_remote_schedule(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool remote = s_remote_schedule;
+    portEXIT_CRITICAL(&s_lock);
+    return remote;
 }
 
 bool meal_time_is_allowed(void)
@@ -137,9 +183,18 @@ bool meal_time_is_allowed(void)
         /* 尚未校时：无法判断，不拦截，由服务端按其规则处理 */
         return true;
     }
+    int minute_of_day = (int)(sec_of_day / 60);
 
-    for (size_t i = 0; i < sizeof(s_windows) / sizeof(s_windows[0]); i++) {
-        if (in_window(sec_of_day, s_windows[i].start_hour, s_windows[i].end_hour)) {
+    meal_time_window_t snapshot[MEAL_TIME_MAX_WINDOWS];
+    portENTER_CRITICAL(&s_lock);
+    size_t count = s_window_count;
+    if (count > 0) {
+        memcpy(snapshot, s_windows, count * sizeof(snapshot[0]));
+    }
+    portEXIT_CRITICAL(&s_lock);
+
+    for (size_t i = 0; i < count; i++) {
+        if (in_window(minute_of_day, snapshot[i].start_minute, snapshot[i].end_minute)) {
             return true;
         }
     }
@@ -151,6 +206,20 @@ void meal_time_format_schedule(char *buf, size_t size)
     if (buf == NULL || size == 0) {
         return;
     }
+
+    meal_time_window_t snapshot[MEAL_TIME_MAX_WINDOWS];
+    portENTER_CRITICAL(&s_lock);
+    size_t count = s_window_count;
+    if (count > 0) {
+        memcpy(snapshot, s_windows, count * sizeof(snapshot[0]));
+    }
+    portEXIT_CRITICAL(&s_lock);
+
+    if (count == 0) {
+        snprintf(buf, size, "食堂当前未开放供餐");
+        return;
+    }
+
     size_t off = 0;
     int n = snprintf(buf, size, "供餐时间");
     if (n < 0 || (size_t)n >= size) {
@@ -159,14 +228,10 @@ void meal_time_format_schedule(char *buf, size_t size)
     }
     off = (size_t)n;
 
-    for (size_t i = 0; i < sizeof(s_windows) / sizeof(s_windows[0]); i++) {
-        int start = s_windows[i].start_hour % 24;
-        int end = s_windows[i].end_hour % 24;
-        char start_buf[16];
-        char end_buf[16];
-        snprintf(start_buf, sizeof(start_buf), "%02d:00", start);
-        snprintf(end_buf, sizeof(end_buf), "%02d:00", end);
-        n = snprintf(buf + off, size - off, " %s-%s", start_buf, end_buf);
+    for (size_t i = 0; i < count; i++) {
+        n = snprintf(buf + off, size - off, " %02d:%02d-%02d:%02d",
+                     snapshot[i].start_minute / 60, snapshot[i].start_minute % 60,
+                     snapshot[i].end_minute / 60, snapshot[i].end_minute % 60);
         if (n < 0 || (size_t)n >= size - off) {
             break;
         }

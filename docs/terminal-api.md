@@ -39,7 +39,7 @@ HTTP 200 表示已得到业务结果，不能仅凭 HTTP 状态提示消费成�
 
 ## 完整流程：心跳与待确认结果
 
-1. 客户端启动后发送心跳；官方 Linux Agent 后续每 10 秒发送一次。
+1. 客户端启动后发送心跳；官方 Linux Agent 后续每 10 秒发送一次。心跳响应的 `meal_periods` 是最新餐次时段配置（`code`、`name`、`start_time`、`end_time`、`enabled`），终端可据此实时更新本地就餐时段判断。
 2. 读取就餐码，调用扫码接口，处理成功、失败、重复触发或待确认。
 3. 收到待确认后由员工本人在手机确认；终端只负责显示和查询，没有确认扣款接口。
 4. 根据 `pending_id` 查询结果；官方 Agent 每 2 秒查询，直到 `status` 不再是 `PENDING`，显示最终结果。
@@ -67,7 +67,7 @@ curl --fail-with-body "$SERVER_URL/api/v1/terminal/pending/recent" \
 | 接口 | 响应 |
 | --- | --- |
 | `POST /api/v1/terminal/scan` | 单个消费结果 |
-| `POST /api/v1/terminal/heartbeat` | `{"status":"ok"}` |
+| `POST /api/v1/terminal/heartbeat` | `{"status":"ok","meal_periods":[...]}`，附带最新餐次时段配置 |
 | `GET /api/v1/terminal/pending/{pending_id}` | 对应请求的当前结果 |
 | `GET /api/v1/terminal/pending` | 最近两分钟内最新请求的结果，无请求时 404 |
 | `GET /api/v1/terminal/pending/recent` | `{"items":[...]}`，用于启动恢复 |

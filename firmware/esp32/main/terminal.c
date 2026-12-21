@@ -648,9 +648,9 @@ static void terminal_process_scan(const char *token)
         int hour = 0;
         int minute = 0;
         (void)meal_time_get_local(&hour, &minute);
-        ESP_LOGW(TAG, "scan rejected: outside meal hours (device time %02d:%02d, UTC+8)",
+        ESP_LOGW(TAG, "scan rejected: not in an open meal period (device time %02d:%02d, UTC+8)",
                  hour, minute);
-        char schedule[96];
+        char schedule[160];
         meal_time_format_schedule(schedule, sizeof(schedule));
         snapshot_event(TERMINAL_EVENT_NOT_MEAL_TIME, 0, NULL, schedule, NULL, NULL, NULL, -1,
                        NULL);
@@ -820,6 +820,82 @@ void terminal_on_scan_frame(const uint8_t *data, size_t len, bool truncated, voi
     snapshot_event(TERMINAL_EVENT_PROCESSING, 0, NULL, NULL, NULL, NULL, NULL, -1, tail);
 }
 
+/* 解析 "HH:MM"（服务端以 24:00 表示当日结束），成功写入当日分钟数 */
+static bool parse_hhmm(const char *text, bool allow_end_of_day, int *out_minutes)
+{
+    if (text == NULL || strlen(text) != 5 || text[2] != ':') {
+        return false;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (i != 2 && (text[i] < '0' || text[i] > '9')) {
+            return false;
+        }
+    }
+    int hour = (text[0] - '0') * 10 + (text[1] - '0');
+    int minute = (text[3] - '0') * 10 + (text[4] - '0');
+    if (minute > 59) {
+        return false;
+    }
+    if (allow_end_of_day && hour == 24 && minute == 0) {
+        *out_minutes = 1440;
+        return true;
+    }
+    if (hour > 23) {
+        return false;
+    }
+    *out_minutes = hour * 60 + minute;
+    return true;
+}
+
+/*
+ * 心跳响应携带后台当前餐次配置 meal_periods；解析后立即替换本地时段，
+ * 使管理员修改餐次时间或暂停供应后设备在下次心跳（最多约 10 秒）生效。
+ * 旧版服务端没有该字段、或数组无法解析时保持当前配置不变。
+ */
+static void terminal_apply_meal_periods(const cJSON *root)
+{
+    const cJSON *periods = cJSON_GetObjectItemCaseSensitive(root, "meal_periods");
+    if (!cJSON_IsArray(periods)) {
+        return;
+    }
+
+    meal_time_window_t windows[MEAL_TIME_MAX_WINDOWS];
+    size_t enabled_count = 0;
+    size_t parsed = 0;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, periods) {
+        if (!cJSON_IsObject(item)) {
+            continue;
+        }
+        const char *start_text = json_string(item, "start_time");
+        const char *end_text = json_string(item, "end_time");
+        int start = 0;
+        int end = 0;
+        if (!parse_hhmm(start_text, false, &start) || !parse_hhmm(end_text, true, &end) ||
+            start == end) {
+            ESP_LOGW(TAG, "meal_periods: ignoring period with invalid time start=%s end=%s",
+                     or_dash(start_text), or_dash(end_text));
+            continue;
+        }
+        parsed++;
+        if (!json_true(item, "enabled")) {
+            continue;
+        }
+        if (enabled_count < MEAL_TIME_MAX_WINDOWS) {
+            windows[enabled_count].start_minute = start;
+            windows[enabled_count].end_minute = end;
+            enabled_count++;
+        }
+    }
+
+    if (parsed == 0) {
+        return; /* 空数组或字段无效：保持当前配置 */
+    }
+    if (!meal_time_set_schedule(windows, enabled_count)) {
+        ESP_LOGW(TAG, "meal_periods: failed to apply meal schedule");
+    }
+}
+
 static esp_err_t terminal_send_heartbeat(int *http_status)
 {
     char body[96];
@@ -841,8 +917,14 @@ static esp_err_t terminal_send_heartbeat(int *http_status)
     }
 
     cJSON *root = resp.data[0] != '\0' ? cJSON_Parse(resp.data) : NULL;
-    const char *status = root != NULL ? json_string(root, "status") : NULL;
-    bool ok = status != NULL && strcmp(status, "ok") == 0;
+    bool ok = false;
+    if (root != NULL) {
+        const char *status = json_string(root, "status");
+        ok = status != NULL && strcmp(status, "ok") == 0;
+        if (ok) {
+            terminal_apply_meal_periods(root);
+        }
+    }
     cJSON_Delete(root);
 
     return ok ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
