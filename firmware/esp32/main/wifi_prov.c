@@ -17,6 +17,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
@@ -35,9 +36,19 @@ static const char *TAG = "wifi_prov";
 #define PROV_AP_MAX_CONN 4
 #define PROV_AP_IP_STR "192.168.4.1"
 
-#define STA_CONNECT_TIMEOUT_MS 15000
+/* 弱信号下全信道扫描和 DHCP 可能较慢，首次联网超时适当放宽 */
+#define STA_CONNECT_TIMEOUT_MS 25000
 #define PROV_SHUTDOWN_DELAY_MS 2000
-#define RECONNECT_DELAY_MS 5000
+/* 掉线重连退避：2s -> 4s -> 8s -> 15s，联网成功后重置 */
+#define RECONNECT_DELAY_MIN_MS 2000
+#define RECONNECT_DELAY_MAX_MS 15000
+/* 进入配网热点后，后台重试已保存 WiFi 的周期与单次超时 */
+#define PROV_RETRY_INTERVAL_MS 15000
+#define PROV_RETRY_CONNECT_TIMEOUT_MS 12000
+/* 2.4GHz 弱信号优化：关闭省电、最大发射功率 20dBm、20MHz 带宽 */
+#define WIFI_MAX_TX_POWER_QUARTER_DBM 80
+#define WIFI_LINK_LOG_INTERVAL_MS 60000
+#define WEAK_RSSI_WARN_DBM (-80)
 
 #define DNS_PORT 53
 #define DNS_MAX_PACKET 512
@@ -67,10 +78,12 @@ static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static httpd_handle_t s_httpd;
 static esp_timer_handle_t s_reconnect_timer;
+static SemaphoreHandle_t s_connect_lock;
 
 static volatile prov_state_t s_state = ST_BOOT;
 static volatile bool s_connected;
 static volatile int s_last_reason;
+static int s_reconnect_attempt;
 
 static char s_cfg_ssid[33];
 static char s_cfg_pass[65];
@@ -321,6 +334,43 @@ const char *wifi_prov_get_ssid(void)
     return s_cfg_ssid;
 }
 
+/* 打印当前已连接 AP 的信号与信道信息，便于判断壳内弱信号程度 */
+static void log_link_info(const char *prefix)
+{
+    wifi_ap_record_t ap = {0};
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        return;
+    }
+    ESP_LOGI(TAG, "%s: ssid=\"%s\" bssid=%02x:%02x:%02x:%02x:%02x:%02x channel=%u rssi=%d dBm",
+             prefix, (const char *)ap.ssid, ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3],
+             ap.bssid[4], ap.bssid[5], (unsigned)ap.primary, ap.rssi);
+}
+
+/* 周期性记录信号强度，弱信号时给出告警，便于现场排查外壳/摆位影响 */
+static void wifi_link_monitor_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(WIFI_LINK_LOG_INTERVAL_MS));
+        if (!s_connected) {
+            continue;
+        }
+        wifi_ap_record_t ap = {0};
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+            continue;
+        }
+        if (ap.rssi <= WEAK_RSSI_WARN_DBM) {
+            ESP_LOGW(TAG,
+                     "WiFi link weak: ssid=\"%s\" bssid=%02x:%02x:%02x:%02x:%02x:%02x channel=%u "
+                     "rssi=%d dBm",
+                     (const char *)ap.ssid, ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3],
+                     ap.bssid[4], ap.bssid[5], (unsigned)ap.primary, ap.rssi);
+        } else {
+            log_link_info("WiFi link");
+        }
+    }
+}
+
 /* ---------- DNS 强制门户 ---------- */
 
 static int build_dns_response(const uint8_t *query, int qlen, uint8_t *resp, int rsize)
@@ -480,8 +530,15 @@ static void schedule_reconnect(void)
     if (s_reconnect_timer == NULL) {
         return;
     }
+    uint32_t delay_ms = (uint32_t)RECONNECT_DELAY_MIN_MS << (s_reconnect_attempt < 3 ? s_reconnect_attempt : 3);
+    if (delay_ms > RECONNECT_DELAY_MAX_MS) {
+        delay_ms = RECONNECT_DELAY_MAX_MS;
+    }
+    if (s_reconnect_attempt < 3) {
+        s_reconnect_attempt++;
+    }
     esp_timer_stop(s_reconnect_timer);
-    esp_timer_start_once(s_reconnect_timer, (uint64_t)RECONNECT_DELAY_MS * 1000);
+    esp_timer_start_once(s_reconnect_timer, (uint64_t)delay_ms * 1000);
 }
 
 static void reconnect_timer_cb(void *arg)
@@ -500,6 +557,14 @@ static esp_err_t sta_connect_blocking(const char *ssid, const char *pass, uint32
 {
     xEventGroupClearBits(s_events, WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
 
+    /* 已连接时先断开，避免切换配置/重复连接失败；调用方应已把状态置为 ST_CONNECTING */
+    if (s_connected) {
+        esp_wifi_disconnect();
+        xEventGroupWaitBits(s_events, WIFI_DISCONNECTED_BIT, pdTRUE, pdFALSE,
+                            pdMS_TO_TICKS(1000));
+        xEventGroupClearBits(s_events, WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
+    }
+
     wifi_config_t wifi_cfg = {0};
     /*
      * SSID / 密码允许恰好占满 32 / 64 字节，不能用 copy_str 截成 31 / 63 字节；
@@ -512,6 +577,9 @@ static esp_err_t sta_connect_blocking(const char *ssid, const char *pass, uint32
     }
     memcpy(wifi_cfg.sta.ssid, ssid, ssid_len);
     memcpy(wifi_cfg.sta.password, pass, pass_len);
+    /* 全信道扫描后按信号强度选最强 AP，避免同名多 AP 场景连到弱节点 */
+    wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wifi_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     wifi_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi_cfg.sta.pmf_cfg.capable = true;
     wifi_cfg.sta.pmf_cfg.required = false;
@@ -564,8 +632,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         wifi_event_sta_disconnected_t *event = (wifi_event_sta_disconnected_t *)data;
         s_last_reason = event->reason;
         s_connected = false;
-        ESP_LOGW(TAG, "STA disconnected (reason %d, state %s)", event->reason,
-                 state_name(s_state));
+        ESP_LOGW(TAG, "STA disconnected (reason %d, rssi %d dBm, state %s)", event->reason,
+                 event->rssi, state_name(s_state));
 
         if (s_state == ST_CONNECTING) {
             xEventGroupSetBits(s_events, WIFI_DISCONNECTED_BIT);
@@ -583,6 +651,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
         s_connected = true;
         s_last_reason = 0;
+        s_reconnect_attempt = 0;
         if (s_reconnect_timer != NULL) {
             esp_timer_stop(s_reconnect_timer);
         }
@@ -590,6 +659,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
          * 给下行首包增加几十到几百毫秒延迟），让扫码请求尽快收到响应。 */
         esp_wifi_set_ps(WIFI_PS_NONE);
         ESP_LOGI(TAG, "STA got IP " IPSTR, IP2STR(&event->ip_info.ip));
+        log_link_info("STA link");
         if (s_state == ST_CONNECTING || s_state == ST_RUNNING) {
             status_led_set_mode(STATUS_LED_CONNECTED);
         }
@@ -845,6 +915,10 @@ static esp_err_t connect_post_handler(httpd_req_t *req)
     }
 
     ESP_LOGI(TAG, "connecting to \"%s\"...", ssid);
+    /* 与后台重试已保存 WiFi 串行化，避免两个连接流程互相覆盖 STA 配置 */
+    if (xSemaphoreTake(s_connect_lock, portMAX_DELAY) != pdTRUE) {
+        return send_error_page(req, "503 Service Unavailable", "设备忙，请稍后重试。");
+    }
     status_led_set_mode(STATUS_LED_CONNECTING);
     s_state = ST_CONNECTING;
 
@@ -858,6 +932,7 @@ static esp_err_t connect_post_handler(httpd_req_t *req)
         copy_str(s_cfg_pass, sizeof(s_cfg_pass), pass);
 
         status_led_set_mode(STATUS_LED_CONNECTED);
+        xSemaphoreGive(s_connect_lock);
         httpd_resp_set_type(req, "text/html; charset=utf-8");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_sendstr(req, PROV_OK_PAGE);
@@ -868,6 +943,7 @@ static esp_err_t connect_post_handler(httpd_req_t *req)
 
     s_state = ST_PROVISIONING;
     status_led_set_mode(STATUS_LED_PROVISIONING);
+    xSemaphoreGive(s_connect_lock);
 
     char message[160];
     make_reason_message(s_last_reason, message, sizeof(message));
@@ -1034,10 +1110,50 @@ static void wifi_prov_task(void *arg)
         return;
     }
 
-    /* 等待网页配网成功；HTTP 处理器完成连接后置位 */
-    xEventGroupWaitBits(s_events, PROV_SUCCESS_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
+    /*
+     * 等待网页配网成功；HTTP 处理器完成连接后置位。
+     * 弱信号场景下启动连接可能超时进入配网：若已有保存的 WiFi 凭证，
+     * 在配网期间周期重试，连上后自动关闭热点并进入正常运行，无需人工重新配网。
+     */
+    bool reconnected = false;
+    while (1) {
+        EventBits_t bits = xEventGroupWaitBits(s_events, PROV_SUCCESS_BIT, pdTRUE, pdFALSE,
+                                               pdMS_TO_TICKS(PROV_RETRY_INTERVAL_MS));
+        if (bits & PROV_SUCCESS_BIT) {
+            break;
+        }
+        if (s_connected || s_cfg_ssid[0] == '\0' || s_state != ST_PROVISIONING) {
+            continue;
+        }
+        if (xSemaphoreTake(s_connect_lock, 0) != pdTRUE) {
+            continue;
+        }
+        bool attempt = (s_state == ST_PROVISIONING && !s_connected);
+        esp_err_t retry_err = ESP_FAIL;
+        if (attempt) {
+            ESP_LOGI(TAG, "retrying saved WiFi \"%s\" while provisioning...", s_cfg_ssid);
+            s_state = ST_CONNECTING;
+            retry_err = sta_connect_blocking(s_cfg_ssid, s_cfg_pass, PROV_RETRY_CONNECT_TIMEOUT_MS);
+        }
+        xSemaphoreGive(s_connect_lock);
+        if (!attempt) {
+            continue;
+        }
+        if (retry_err == ESP_OK) {
+            reconnected = true;
+            break;
+        }
+        s_state = ST_PROVISIONING;
+        ESP_LOGW(TAG, "saved WiFi retry failed (reason %d), retry in %d ms", s_last_reason,
+                 PROV_RETRY_INTERVAL_MS);
+    }
 
-    ESP_LOGI(TAG, "provisioning succeeded, closing softAP in %d ms", PROV_SHUTDOWN_DELAY_MS);
+    if (reconnected) {
+        ESP_LOGI(TAG, "saved WiFi reconnected while provisioning, closing softAP in %d ms",
+                 PROV_SHUTDOWN_DELAY_MS);
+    } else {
+        ESP_LOGI(TAG, "provisioning succeeded, closing softAP in %d ms", PROV_SHUTDOWN_DELAY_MS);
+    }
     vTaskDelay(pdMS_TO_TICKS(PROV_SHUTDOWN_DELAY_MS));
 
     s_state = ST_RUNNING;
@@ -1078,6 +1194,10 @@ esp_err_t wifi_prov_init(void)
     if (s_events == NULL) {
         return ESP_ERR_NO_MEM;
     }
+    s_connect_lock = xSemaphoreCreateMutex();
+    if (s_connect_lock == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
     s_ap_netif = esp_netif_create_default_wifi_ap();
@@ -1113,6 +1233,36 @@ esp_err_t wifi_prov_init(void)
         return err;
     }
 
+    /*
+     * 弱信号优化：关闭 WiFi 省电（默认 WIFI_PS_MIN_MODEM 会增加延迟、丢包和掉线），
+     * 发射功率提到 20dBm，固定 20MHz 带宽并使用中国信道/功率策略。
+     * 设备由市电/USB 持续供电，关闭省电带来的功耗增加可以接受。
+     */
+    err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "disable WiFi power save failed: %s", esp_err_to_name(err));
+    }
+    err = esp_wifi_set_max_tx_power(WIFI_MAX_TX_POWER_QUARTER_DBM);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "set max tx power failed: %s", esp_err_to_name(err));
+    }
+    int8_t tx_power = 0;
+    if (esp_wifi_get_max_tx_power(&tx_power) == ESP_OK) {
+        ESP_LOGI(TAG, "WiFi tx power limit: %d (0.25 dBm units)", tx_power);
+    }
+    err = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "set HT20 bandwidth failed: %s", esp_err_to_name(err));
+    }
+    err = esp_wifi_set_country_code("CN", false);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "set country code CN failed: %s", esp_err_to_name(err));
+    }
+    ESP_LOGI(TAG, "WiFi tuned: power save disabled, max tx power 20 dBm, HT20, country CN");
+
+    if (xTaskCreate(wifi_link_monitor_task, "wifi_mon", 3072, NULL, 1, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "failed to start WiFi link monitor task");
+    }
     if (xTaskCreate(wifi_prov_task, "wifi_prov", 4096, NULL, 5, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

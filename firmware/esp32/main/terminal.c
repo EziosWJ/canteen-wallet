@@ -34,14 +34,18 @@
 #define TERMINAL_PENDING_MAX 4
 
 #define TERMINAL_SCAN_TIMEOUT_MS 10000
-#define TERMINAL_HEARTBEAT_TIMEOUT_MS 5000
+#define TERMINAL_HEARTBEAT_TIMEOUT_MS 10000
 #define TERMINAL_HEARTBEAT_INTERVAL_MS 10000
 #define TERMINAL_HEARTBEAT_RETRY_MS 5000
+/* 复用 HTTP/TLS 长连接，避免每次心跳/轮询都重新握手 */
+#define TERMINAL_HTTP_KEEPALIVE_IDLE_S 5
+#define TERMINAL_HTTP_KEEPALIVE_INTERVAL_S 2
+#define TERMINAL_HTTP_KEEPALIVE_COUNT 3
 
 /* 待确认请求：有新请求立即查询一次，等待确认期间每 400 ms 复查最终状态。
  * 状态查询走保活连接，单次请求只有一次 RTT，不再有轮询间隙的握手开销。 */
 #define TERMINAL_PENDING_QUERY_INTERVAL_MS 400
-#define TERMINAL_PENDING_QUERY_TIMEOUT_MS 5000
+#define TERMINAL_PENDING_QUERY_TIMEOUT_MS 8000
 #define TERMINAL_PENDING_MAX_DURATION_US (10 * 60 * 1000 * 1000LL)
 
 #define TERMINAL_SCAN_TASK_STACK 8192
@@ -93,14 +97,11 @@ typedef struct {
     bool overflow;
 } http_resp_t;
 
-/* 扫码、心跳、待确认查询共用一条持久 HTTP(S) 连接：
- * 首次请求完成 TCP+TLS 握手后，后续请求（含心跳）复用同一连接，
- * 避免每次扫码都重新握手带来的数百毫秒到秒级延迟。
- * 所有访问都在 s_http_lock 保护下串行进行。 */
-static SemaphoreHandle_t s_http_lock;
-static esp_http_client_handle_t s_http_client;
-static char s_http_client_base_url[TERMINAL_URL_MAX + 1];
-static http_resp_t s_http_resp;
+/* 每个调用方复用一个 HTTP 客户端和 TLS 长连接 */
+typedef struct {
+    esp_http_client_handle_t client;
+    http_resp_t resp;
+} terminal_http_session_t;
 
 typedef struct {
     bool active;
@@ -116,6 +117,14 @@ static pending_item_t s_pending_items[TERMINAL_PENDING_MAX];
 static SemaphoreHandle_t s_pending_lock;
 /* 新登记待确认请求时唤醒查询任务，使其立即进行第一次查询 */
 static SemaphoreHandle_t s_pending_wake;
+
+/*
+ * 扫码与心跳共用同一个长连接（心跳每 10 秒发送一次，可保持连接不被服务端空闲关闭），
+ * 用 s_main_http_lock 串行化；待确认查询单独使用一个连接，避免轮询阻塞扫码和心跳。
+ */
+static terminal_http_session_t s_main_http;
+static terminal_http_session_t s_pending_http;
+static SemaphoreHandle_t s_main_http_lock;
 
 /* 最近一次扫码事件快照：上报任务写、显示任务读 */
 static terminal_snapshot_t s_snapshot;
@@ -291,21 +300,45 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-/* 释放持久连接句柄；调用方必须持有 s_http_lock */
-static void http_client_reset_locked(void)
+static void terminal_http_session_close(terminal_http_session_t *session)
 {
-    if (s_http_client != NULL) {
-        esp_http_client_cleanup(s_http_client);
-        s_http_client = NULL;
+    if (session->client != NULL) {
+        esp_http_client_cleanup(session->client);
+        session->client = NULL;
     }
-    s_http_client_base_url[0] = '\0';
 }
 
-/* 发送请求；perform 成功时 http_status 返回 HTTP 状态码。
- * 所有请求复用同一条保活连接；服务端地址变化时重建句柄。 */
-static esp_err_t terminal_http_request(esp_http_client_method_t method, const char *path,
-                                       const char *body, int timeout_ms, int *http_status,
-                                       http_resp_t *resp)
+static esp_err_t terminal_http_session_create(terminal_http_session_t *session, const char *url,
+                                              int timeout_ms)
+{
+    esp_http_client_config_t config = {
+        .url = url,
+        .timeout_ms = timeout_ms,
+        .event_handler = http_event_handler,
+        .user_data = &session->resp,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .disable_auto_redirect = true,
+        .keep_alive_enable = true,
+        .keep_alive_idle = TERMINAL_HTTP_KEEPALIVE_IDLE_S,
+        .keep_alive_interval = TERMINAL_HTTP_KEEPALIVE_INTERVAL_S,
+        .keep_alive_count = TERMINAL_HTTP_KEEPALIVE_COUNT,
+    };
+    session->client = esp_http_client_init(&config);
+    return (session->client != NULL) ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* 连接失效（如服务端关闭空闲长连接）时释放，下一次请求会重新建立 TCP/TLS 连接 */
+static bool terminal_http_error_is_stale_connection(esp_err_t err)
+{
+    return err == ESP_ERR_HTTP_CONNECTION_CLOSED || err == ESP_ERR_HTTP_FETCH_HEADER ||
+           err == ESP_ERR_HTTP_WRITE_DATA || err == ESP_ERR_HTTP_CONNECT || err == ESP_FAIL;
+}
+
+/* 复用 session 的长连接发送请求；仅幂等请求在长连接失效时自动重建并重试一次 */
+static esp_err_t terminal_http_session_send(terminal_http_session_t *session,
+                                            esp_http_client_method_t method, const char *path,
+                                            const char *body, int timeout_ms, bool retry,
+                                            int *http_status, http_resp_t *resp)
 {
     terminal_config_t cfg;
     terminal_config_get(&cfg);
@@ -325,94 +358,89 @@ static esp_err_t terminal_http_request(esp_http_client_method_t method, const ch
         return ESP_ERR_INVALID_SIZE;
     }
 
-    resp->len = 0;
-    resp->overflow = false;
-    resp->data[0] = '\0';
     if (http_status != NULL) {
         *http_status = 0;
     }
 
-    if (s_http_lock == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    /* 等锁上限比单次请求超时略长，避免某个任务断网超时时无限阻塞其他任务 */
-    if (xSemaphoreTake(s_http_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    if (s_http_client != NULL && strcmp(s_http_client_base_url, cfg.base_url) != 0) {
-        ESP_LOGI(TAG, "server address changed, recreating HTTP connection");
-        http_client_reset_locked();
-    }
-    if (s_http_client == NULL) {
-        esp_http_client_config_t config = {
-            .url = url,
-            .method = method,
-            .timeout_ms = timeout_ms,
-            .event_handler = http_event_handler,
-            .user_data = &s_http_resp,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .disable_auto_redirect = true,
-            /* 开启 TCP keepalive，及时发现被对端静默丢弃的连接 */
-            .keep_alive_enable = true,
-        };
-        s_http_client = esp_http_client_init(&config);
-        if (s_http_client == NULL) {
-            xSemaphoreGive(s_http_lock);
-            return ESP_ERR_NO_MEM;
+    int max_attempts = retry ? 2 : 1;
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
+        if (session->client == NULL) {
+            err = terminal_http_session_create(session, url, timeout_ms);
+            if (err != ESP_OK) {
+                return err;
+            }
         }
-        snprintf(s_http_client_base_url, sizeof(s_http_client_base_url), "%s", cfg.base_url);
-    }
 
-    s_http_resp.len = 0;
-    s_http_resp.overflow = false;
-    s_http_resp.data[0] = '\0';
+        session->resp.len = 0;
+        session->resp.overflow = false;
+        session->resp.data[0] = '\0';
 
-    esp_err_t err = esp_http_client_set_url(s_http_client, url);
-    if (err == ESP_OK) {
-        err = esp_http_client_set_method(s_http_client, method);
-    }
-    if (err == ESP_OK) {
-        err = esp_http_client_set_timeout_ms(s_http_client, timeout_ms);
-    }
-    if (err == ESP_OK) {
-        err = esp_http_client_set_header(s_http_client, "Authorization", auth);
-    }
-    if (err == ESP_OK) {
-        /* body 为 NULL 时清除上一请求的 POST 数据（set_post_field 同时移除 Content-Type） */
-        err = esp_http_client_set_post_field(s_http_client, body, body != NULL ? (int)strlen(body) : 0);
-    }
-    if (err == ESP_OK && body != NULL) {
-        err = esp_http_client_set_header(s_http_client, "Content-Type", "application/json");
-    }
-    if (err == ESP_OK) {
-        err = esp_http_client_perform(s_http_client);
-    }
-    if (err == ESP_OK) {
-        if (http_status != NULL) {
-            *http_status = esp_http_client_get_status_code(s_http_client);
+        err = esp_http_client_set_url(session->client, url);
+        if (err == ESP_OK) {
+            err = esp_http_client_set_timeout_ms(session->client, timeout_ms);
         }
-        *resp = s_http_resp;
-    } else {
-        /* 连接可能已被对端关闭或中途断开：只关闭底层连接，下次请求会重新建连并握手。
-         * 不在这里自动重发，扫码 POST 的重发必须由业务层决定。 */
-        esp_http_client_close(s_http_client);
-    }
+        if (err == ESP_OK) {
+            err = esp_http_client_set_method(session->client, method);
+        }
+        if (err == ESP_OK) {
+            err = esp_http_client_set_header(session->client, "Authorization", auth);
+        }
+        if (err == ESP_OK) {
+            if (body != NULL) {
+                err = esp_http_client_set_header(session->client, "Content-Type",
+                                                 "application/json");
+                if (err == ESP_OK) {
+                    err = esp_http_client_set_post_field(session->client, body, (int)strlen(body));
+                }
+            } else {
+                /* 未设置 Content-Type 时删除会返回 ESP_ERR_NOT_FOUND，属正常情况 */
+                err = esp_http_client_set_post_field(session->client, NULL, 0);
+                if (err == ESP_ERR_NOT_FOUND) {
+                    err = ESP_OK;
+                }
+            }
+        }
+        if (err == ESP_OK) {
+            err = esp_http_client_perform(session->client);
+        }
+        if (err == ESP_OK) {
+            if (http_status != NULL) {
+                *http_status = esp_http_client_get_status_code(session->client);
+            }
+            if (resp != NULL) {
+                *resp = session->resp;
+            }
+            return ESP_OK;
+        }
 
-    xSemaphoreGive(s_http_lock);
+        bool retryable = retry && attempt + 1 < max_attempts &&
+                         terminal_http_error_is_stale_connection(err);
+        ESP_LOGD(TAG, "HTTP %s %s failed (%s), closing connection%s",
+                 (method == HTTP_METHOD_POST) ? "POST" : "GET", path, esp_err_to_name(err),
+                 retryable ? ", retrying once" : "");
+        terminal_http_session_close(session);
+        if (!retryable) {
+            break;
+        }
+    }
     return err;
 }
 
-static esp_err_t terminal_http_post(const char *path, const char *body, int timeout_ms,
+static esp_err_t terminal_http_post(terminal_http_session_t *session, const char *path,
+                                    const char *body, int timeout_ms, bool retry,
                                     int *http_status, http_resp_t *resp)
 {
-    return terminal_http_request(HTTP_METHOD_POST, path, body, timeout_ms, http_status, resp);
+    return terminal_http_session_send(session, HTTP_METHOD_POST, path, body, timeout_ms, retry,
+                                      http_status, resp);
 }
 
-static esp_err_t terminal_http_get(const char *path, int timeout_ms, int *http_status,
+static esp_err_t terminal_http_get(terminal_http_session_t *session, const char *path,
+                                   int timeout_ms, bool retry, int *http_status,
                                    http_resp_t *resp)
 {
-    return terminal_http_request(HTTP_METHOD_GET, path, NULL, timeout_ms, http_status, resp);
+    return terminal_http_session_send(session, HTTP_METHOD_GET, path, NULL, timeout_ms, retry,
+                                      http_status, resp);
 }
 
 static const char *json_string(const cJSON *root, const char *name)
@@ -508,7 +536,8 @@ static void pending_query(const char *id)
 
     int http_status = 0;
     http_resp_t resp;
-    esp_err_t err = terminal_http_get(path, TERMINAL_PENDING_QUERY_TIMEOUT_MS, &http_status, &resp);
+    esp_err_t err = terminal_http_get(&s_pending_http, path, TERMINAL_PENDING_QUERY_TIMEOUT_MS,
+                                      true, &http_status, &resp);
     if (err != ESP_OK) {
         ESP_LOGD(TAG, "pending %s: query failed (%s), will retry", id, esp_err_to_name(err));
         return;
@@ -768,12 +797,16 @@ static void terminal_process_scan(const char *token)
 
     int http_status = 0;
     http_resp_t resp;
-    esp_err_t err = terminal_http_post(TERMINAL_SCAN_PATH, body, TERMINAL_SCAN_TIMEOUT_MS,
-                                       &http_status, &resp);
+    int64_t started_us = esp_timer_get_time();
+    xSemaphoreTake(s_main_http_lock, portMAX_DELAY);
+    esp_err_t err = terminal_http_post(&s_main_http, TERMINAL_SCAN_PATH, body,
+                                       TERMINAL_SCAN_TIMEOUT_MS, false, &http_status, &resp);
+    xSemaphoreGive(s_main_http_lock);
     if (err != ESP_OK) {
         /* POST 超时可能发生在服务端扣款之后：只提示结果未确认，不自动重发 */
-        ESP_LOGW(TAG, "scan result unconfirmed: request failed (%s), do not retry automatically",
-                 esp_err_to_name(err));
+        ESP_LOGW(TAG,
+                 "scan result unconfirmed: request failed (%s) after %lld ms, do not retry automatically",
+                 esp_err_to_name(err), (long long)((esp_timer_get_time() - started_us) / 1000));
         snapshot_event(TERMINAL_EVENT_UNCONFIRMED, 0, NULL, "请求失败或超时", NULL, NULL, NULL, -1,
                        NULL);
         terminal_feedback(TERMINAL_RESULT_UNCONFIRMED, true);
@@ -977,8 +1010,10 @@ static esp_err_t terminal_send_heartbeat(int *http_status)
     }
 
     http_resp_t resp;
-    esp_err_t err = terminal_http_post(TERMINAL_HEARTBEAT_PATH, body,
-                                       TERMINAL_HEARTBEAT_TIMEOUT_MS, http_status, &resp);
+    xSemaphoreTake(s_main_http_lock, portMAX_DELAY);
+    esp_err_t err = terminal_http_post(&s_main_http, TERMINAL_HEARTBEAT_PATH, body,
+                                       TERMINAL_HEARTBEAT_TIMEOUT_MS, true, http_status, &resp);
+    xSemaphoreGive(s_main_http_lock);
     if (err != ESP_OK) {
         return err;
     }
@@ -1035,10 +1070,12 @@ static void terminal_heartbeat_task(void *arg)
 
         if (now >= next_send_us) {
             int http_status = 0;
+            int64_t started_us = esp_timer_get_time();
             esp_err_t err = terminal_send_heartbeat(&http_status);
+            int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
             if (err == ESP_OK) {
                 if (error_logged) {
-                    ESP_LOGI(TAG, "heartbeat recovered");
+                    ESP_LOGI(TAG, "heartbeat recovered in %lld ms", (long long)elapsed_ms);
                 }
                 error_logged = false;
                 next_send_us = esp_timer_get_time() + TERMINAL_HEARTBEAT_INTERVAL_MS * 1000LL;
@@ -1047,9 +1084,11 @@ static void terminal_heartbeat_task(void *arg)
                     if (http_status == 401) {
                         ESP_LOGE(TAG, "heartbeat rejected: HTTP 401, check terminal key or whether the terminal is disabled");
                     } else if (http_status != 0) {
-                        ESP_LOGW(TAG, "heartbeat rejected: HTTP %d", http_status);
+                        ESP_LOGW(TAG, "heartbeat rejected: HTTP %d after %lld ms", http_status,
+                                 (long long)elapsed_ms);
                     } else {
-                        ESP_LOGW(TAG, "heartbeat failed: %s", esp_err_to_name(err));
+                        ESP_LOGW(TAG, "heartbeat failed: %s after %lld ms", esp_err_to_name(err),
+                                 (long long)elapsed_ms);
                     }
                     error_logged = true;
                 }
@@ -1077,9 +1116,9 @@ esp_err_t terminal_init(void)
         }
     }
 
-    if (s_http_lock == NULL) {
-        s_http_lock = xSemaphoreCreateMutex();
-        if (s_http_lock == NULL) {
+    if (s_main_http_lock == NULL) {
+        s_main_http_lock = xSemaphoreCreateMutex();
+        if (s_main_http_lock == NULL) {
             return ESP_ERR_NO_MEM;
         }
     }

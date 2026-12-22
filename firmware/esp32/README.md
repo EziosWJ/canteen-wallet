@@ -6,9 +6,10 @@
 
 - 上电 RGB 自检：红 → 绿 → 蓝 → 白，各 200 ms，之后由状态灯接管
 - WiFi 配网：无凭证时开启开放热点 `ESP32-Config`，手机连接后访问 `http://192.168.4.1` 配置 WiFi（支持强制门户自动弹出、扫描周边 WiFi），同时填写服务端地址和终端 key
-- 连接成功后保存凭证和终端配置到 NVS 并关闭配网热点；重启后自动连接路由器，掉线自动重连
-- 扫码上报：读取 `pmt_...` 就餐码后调用 `POST /api/v1/terminal/scan`，按 HTTP 状态和业务 `status`（`SUCCESS` / `FAILED` / `PENDING`）处理结果；`PENDING` 时轮询待确认请求直到拿到最终结果
-- 心跳：联网后立即发送一次，此后每 10 秒调用 `POST /api/v1/terminal/heartbeat`，上报扫码枪和语音模块状态，并从响应 `meal_periods` 同步后台最新餐次时段
+- 连接成功后保存凭证和终端配置到 NVS 并关闭配网热点；重启后自动连接路由器，掉线按 2 s → 4 s → 8 s → 15 s 退避自动重连
+- 弱信号优化：关闭 WiFi 省电、最大发射功率 20 dBm、20MHz 带宽、全信道扫描按信号选择最强 AP；启动连接超时 25 秒，进入配网热点后仍会后台重试已保存 WiFi，连上自动恢复；联网后每 60 秒记录 RSSI，断线记录原因和 RSSI
+- 扫码上报：读取 `pmt_...` 就餐码后调用 `POST /api/v1/terminal/scan`，按 HTTP 状态和业务 `status`（`SUCCESS` / `FAILED` / `PENDING`）处理结果；`PENDING` 时立即查询并在等待确认期间约每 400 ms 复查待确认请求直到拿到最终结果
+- 心跳：联网后立即发送一次，此后每 10 秒调用 `POST /api/v1/terminal/heartbeat`，上报扫码枪和语音模块状态，并从响应 `meal_periods` 同步后台最新餐次时段；HTTP/TLS 使用长连接复用，避免每次心跳重新握手
 - 就餐时段判断：联网后通过 SNTP 校时（UTC+8），每次心跳同步后台“餐次配置”中的最新时段与暂停状态（修改后最多约 10 秒生效）；尚未同步时使用固件默认早餐 06:00–09:00、午餐 11:00–14:00、晚餐 17:00–20:00；不在启用时段内或全部暂停时扫码本地拦截，不上报服务端，屏幕显示「未到就餐时间」并播放对应语音
 - 结果反馈：成功绿灯、失败红灯、待确认黄灯慢闪、结果未确认红灯快闪、未到就餐时间黄灯常亮；可选语音播报（曲目号由 Kconfig 配置，默认 2/4/1/3/5，设为 0 可不播报）
 - 重新配网：运行中用扫码枪扫管理码 `wifi_reset`（或长按 **BOOT** 键 3 秒），清除配网信息并重启，重新进入配网模式（不清除终端配置）
@@ -139,9 +140,9 @@ Content-Type: application/json
 ### HTTPS 与超时
 
 - 支持 `http://` 和 `https://`；HTTPS 使用 ESP-IDF 内置 CA 证书包校验证书链和域名，应填写与证书 CN/SAN 一致的主机名，不要用 IP。
-- 扫码、心跳和待确认查询共用一个持久 HTTP(S) 连接：首次请求完成 TLS 握手后复用同一连接（心跳每 10 秒保活），不再每次扫码重新握手；WiFi 连上后关闭省电模式（`WIFI_PS_NONE`）以减少首包延迟。服务端地址变更后下次请求自动重建连接。
+- 扫码与心跳共用一个持久 HTTP(S) 长连接（由每 10 秒心跳保活），待确认查询使用独立的持久长连接；首次请求完成 TLS 握手后复用同一连接，不再每次请求重新握手。长连接失效时自动重建：心跳和待确认查询等幂等请求会重试一次，扫码 POST 不自动重试。WiFi 关闭省电模式（`WIFI_PS_NONE`）以降低首包延迟。
 - 当前配置未开启 `CONFIG_MBEDTLS_HAVE_TIME_DATE`，ESP-IDF 默认不校验证书有效期。
-- 扫码请求超时 10 秒，心跳超时 5 秒；扫码请求不自动重试。
+- 扫码请求超时 10 秒，心跳超时 10 秒，待确认查询超时 8 秒；扫码请求不自动重试。
 
 ### 就餐时段
 
@@ -186,7 +187,7 @@ Content-Type: application/json
 1. 上电后若 NVS 中没有 WiFi 凭证（或启动时连接路由器失败），设备开启开放热点 **ESP32-Config**（无密码）。
 2. 手机连接该热点。iOS / Android 通常会自动弹出配网页；若没有弹出，请用浏览器打开 <http://192.168.4.1>。
 3. 点击「扫描」选择周边 WiFi，或手动输入 SSID；输入密码（开放网络留空），再填写服务端地址和终端 key（已配置时可留空保持不变），点击「保存并连接」。
-4. 设备先保存终端配置，再尝试连接路由器，最长等待 15 秒：
+4. 设备先保存终端配置，再尝试连接路由器，最长等待 25 秒：
    - **成功**：页面提示连接成功，2 秒后自动关闭配网热点，设备以 STA 模式运行；
    - **失败**：页面显示具体原因（找不到 AP、密码错误、连接超时等），热点保持开启，可直接重试；终端配置已保存，不会丢失。
 
@@ -195,11 +196,24 @@ Content-Type: application/json
 - 仅支持 **2.4 GHz** WiFi；输入 5 GHz SSID 会提示找不到 AP。
 - 凭证保存在 NVS 命名空间 `wifi_cfg`（键 `ssid` / `pass`），**只有连接成功后**才写入。
 - 终端配置保存在 NVS 命名空间 `terminal_cfg`（键 `url` / `key`），提交表单时即写入，与 WiFi 是否连接成功无关。
-- 已保存凭证时上电先尝试连接；15 秒内失败则自动开启配网热点（旧凭证保留在表单中预填）。
+- 已保存凭证时上电先尝试连接（全信道扫描并按信号强度选最强 AP）；25 秒内失败则自动开启配网热点（旧凭证保留在表单中预填），配网期间每 15 秒后台重试已保存 WiFi，连上后自动关闭热点进入正常运行。
 - 连接期间使用 APSTA 模式，手机可以保持在配网热点上等待结果；成功后关闭热点。
-- 运行中掉线每 5 秒自动重连。
+- 运行中掉线按 2 s → 4 s → 8 s → 15 s 退避自动重连，联网成功后重置退避；断开日志包含原因码与 RSSI。
 - 配网热点运行期间通过 DNS 劫持 + HTTP 302 实现强制门户，任意域名都会跳转到配置页。
 - 手机后台应用（微信 `mmtls`、各类上报 SDK 等）经 DNS 劫持发起的 GET 会跳转到配置页，其它 HTTP 方法返回 204；非 HTTP 数据（如 TLS 握手）会得到 400。配网期间 `httpd` 的 405/400 客户端告警被抑制，串口不会刷屏。
+
+### 弱信号优化与诊断
+
+- 启动后关闭 WiFi 省电（`WIFI_PS_NONE`）、最大发射功率设为 20 dBm、固定 20 MHz 带宽、国家码 `CN`；设备常供电，功耗增加可接受。
+- 连接/重连使用全信道扫描并按 RSSI 选择最强 AP（`WIFI_ALL_CHANNEL_SCAN` + `WIFI_CONNECT_AP_BY_SIGNAL`）。
+- HTTP/TLS 长连接复用：心跳与扫码共用一个由每 10 秒心跳保持的连接（互斥串行），待确认查询使用独立连接；心跳、待确认查询等幂等请求在长连接失效时自动重建并重试一次，扫码 POST 不自动重试。心跳超时 10 秒，待确认查询超时 8 秒。
+- 串口诊断日志：
+  - 启动：`wifi_prov: WiFi tuned: power save disabled, max tx power 20 dBm, HT20, country CN`、`wifi_prov: WiFi tx power limit: ...`
+  - 连接：`wifi_prov: STA link: ssid="..." bssid=... channel=... rssi=... dBm`
+  - 周期（每 60 秒）：`wifi_prov: WiFi link: ...`；RSSI ≤ -80 dBm 时输出 `wifi_prov: WiFi link weak: ...`
+  - 断开：`wifi_prov: STA disconnected (reason ..., rssi ... dBm, state ...)`
+  - HTTP 失败/恢复：`terminal: heartbeat failed: ... after N ms`、`heartbeat recovered in N ms`、`scan result unconfirmed: request failed (...) after N ms`
+- **全金属外壳**对 2.4GHz 屏蔽很强，软件只能缓解；若日志中壳内 RSSI 持续低于约 -80 dBm，建议换用带 IPEX 座的 WROOM-1U 模块加外置 2.4GHz 天线，或在金属壳正对板载 PCB 天线位置开非金属天线窗，并让天线远离金属件、音频模块和喇叭磁铁。
 
 ### 重新配网
 
@@ -251,7 +265,7 @@ Content-Type: application/json
 | [main/button.h](main/button.h) | 按键接口 |
 | [main/scanner.c](main/scanner.c) | UART1 扫码枪接收、分帧、日志输出与分帧回调 |
 | [main/scanner.h](main/scanner.h) | 扫码枪接口 |
-| [main/wifi_prov.c](main/wifi_prov.c) | WiFi 初始化、STA 连接/重连、SoftAP 配网、HTTP 服务、强制门户 DNS、NVS 凭证 |
+| [main/wifi_prov.c](main/wifi_prov.c) | WiFi 初始化、弱信号参数与链路诊断、STA 连接/退避重连、配网期间后台重试、SoftAP 配网、HTTP 服务、强制门户 DNS、NVS 凭证 |
 | [main/wifi_prov.h](main/wifi_prov.h) | 配网接口 |
 | [main/prov_web.h](main/prov_web.h) | 内嵌配网页、成功页、错误页 HTML |
 | [main/status_led.c](main/status_led.c) | RGB 自检、状态灯任务与扫码结果覆盖层 |
