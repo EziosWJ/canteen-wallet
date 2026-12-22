@@ -5,6 +5,11 @@ import { api, ApiError, clearPaymentCache, paymentCacheKey, readPaymentCache, sa
 import { Icon } from './icons';
 
 function money(cents = 0): string { return `¥${(cents / 100).toFixed(2)}`; }
+
+/** Server-side long-poll window for the presentation status request. The
+ * server answers as soon as a scan result or confirmation needs attention, or
+ * after this many seconds so the page can re-check token rotation. */
+const PRESENTATION_WAIT_SECONDS = 20;
 function dateTime(value?: string): string {
   if (!value) return '—';
   const date = new Date(value);
@@ -48,7 +53,7 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
   const issueBusy = useRef(false);
   const statusBusy = useRef(false);
   const retryAt = useRef(0);
-  const lastStatusAt = useRef(0);
+  const nextSyncAt = useRef(0);
   const flowVersion = useRef(0);
   const initialized = useRef(!!initial?.presentation_id);
   tokenRef.current = token;
@@ -58,7 +63,7 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
 
   const apply = useCallback((nextToken: PaymentToken | null, nextId: string,
     nextStatus: PaymentPresentation | null, nextOffset: number, persist = true) => {
-    if (nextId !== idRef.current) flowVersion.current++;
+    if (nextId !== idRef.current) { flowVersion.current++; nextSyncAt.current = 0; }
     tokenRef.current = nextToken; idRef.current = nextId; statusRef.current = nextStatus; offsetRef.current = nextOffset;
     setToken(nextToken); setPresentationId(nextId); setStatus(nextStatus); setOffsetMs(nextOffset);
     if (persist && nextId) savePaymentCache(session, {
@@ -103,11 +108,12 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
     if (statusBusy.current || !active.current || document.visibilityState !== 'visible' ||
       (issueBusy.current && !tokenRef.current)) return;
     statusBusy.current = true;
-    lastStatusAt.current = Date.now();
+    const startedAt = Date.now();
     const requestedId = idRef.current;
     const requestedVersion = flowVersion.current;
+    let failed = false;
     try {
-      const current = await api.paymentPresentation(session);
+      const current = await api.paymentPresentation(session, undefined, PRESENTATION_WAIT_SECONDS);
       if (!active.current || requestedVersion !== flowVersion.current) return;
       const nextOffset = Date.parse(current.server_time) - Date.now();
       const currentToken = tokenRef.current?.presentation_id === current.presentation_id ? tokenRef.current : null;
@@ -117,6 +123,7 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
         void issue(current.presentation_id);
       }
     } catch (reason) {
+      failed = true;
       if (!active.current) return;
       if (reason instanceof ApiError && reason.status === 401) { onExpired(); return; }
       if (reason instanceof ApiError && reason.status === 404) {
@@ -125,7 +132,22 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
       }
       if (reason instanceof ApiError && reason.code === 'PASSWORD_CHANGE_REQUIRED') { onForced(); return; }
       setMessage(errorMessage(reason));
-    } finally { initialized.current = true; statusBusy.current = false; }
+    } finally {
+      initialized.current = true;
+      statusBusy.current = false;
+      const state = statusRef.current?.state;
+      if (state === 'SUCCESS' || state === 'FAILED' || closedRef.current) {
+        nextSyncAt.current = Number.MAX_SAFE_INTEGER;
+      } else if (failed) {
+        nextSyncAt.current = Date.now() + 2000;
+      } else if (Date.now() - startedAt >= 1500) {
+        // 长轮询到点（或旧服务端按 2 秒节奏返回）：立即续上下一次等待
+        nextSyncAt.current = 0;
+      } else {
+        // 状态刚发生变化，或服务端不支持长轮询：短暂退避，避免紧循环
+        nextSyncAt.current = Date.now() + 800;
+      }
+    }
   }, [session, apply, issue, onExpired, onForced]);
 
   useEffect(() => {
@@ -135,7 +157,7 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
       const tick = Date.now(); setNow(tick);
       if (document.visibilityState !== 'visible' || closedRef.current) return;
       if (statusRef.current && (statusRef.current.state === 'SUCCESS' || statusRef.current.state === 'FAILED')) return;
-      if (tick - lastStatusAt.current >= 2000) void syncStatus();
+      if (tick >= nextSyncAt.current) void syncStatus();
       if (!initialized.current) return;
       if (statusRef.current && statusRef.current.state !== 'WAITING') return;
       const currentToken = tokenRef.current;
@@ -145,7 +167,10 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
     const visible = () => {
       if (document.visibilityState !== 'visible') return;
       setNow(Date.now());
-      if (statusRef.current?.state !== 'SUCCESS' && statusRef.current?.state !== 'FAILED') void syncStatus();
+      if (statusRef.current?.state !== 'SUCCESS' && statusRef.current?.state !== 'FAILED') {
+        nextSyncAt.current = 0;
+        void syncStatus();
+      }
     };
     const storage = (event: StorageEvent) => {
       if (event.key !== paymentCacheKey(session) || !event.newValue) return;
@@ -175,6 +200,7 @@ export default function PaymentCode({ session, employee, onExpired, onForced }: 
 
   const startAgain = () => {
     const nextId = `prs_${crypto.randomUUID().replaceAll('-', '')}`;
+    nextSyncAt.current = 0;
     apply(null, nextId, null, offsetRef.current);
     setMessage(''); retryAt.current = 0;
     void issue(nextId);

@@ -13,6 +13,7 @@ import (
 	"github.com/EziosWJ/canteen-wallet/backend/internal/employees"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/ledger"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/meals"
+	"github.com/EziosWJ/canteen-wallet/backend/internal/notify"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/paymenttokens"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/terminal"
 )
@@ -258,20 +259,40 @@ func employeeRoutes(public *http.ServeMux, db *sql.DB, service *employees.Servic
 			WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 			return
 		}
-		if employeePrincipal(r.Context()).MustChangePassword {
+		principal := employeePrincipal(r.Context())
+		if principal.MustChangePassword {
 			passwordChangeRequired(w)
 			return
 		}
-		status, err := terminalService.Presentation(r.Context(), employeePrincipal(r.Context()), r.URL.Query().Get("id"))
-		if errors.Is(err, terminal.ErrNotFound) {
-			WriteError(w, http.StatusNotFound, CodeNotFound, "presentation not found")
-			return
+		// ?wait=<seconds> turns this into a long poll: wait until the scan flow
+		// produces a result (or a pending confirmation expires) before answering.
+		wait := parsePollWait(r)
+		deadline := time.Now().Add(wait)
+		id := r.URL.Query().Get("id")
+		for {
+			wake := notify.Subscribe()
+			status, err := terminalService.Presentation(r.Context(), principal, id)
+			if errors.Is(err, terminal.ErrNotFound) {
+				WriteError(w, http.StatusNotFound, CodeNotFound, "presentation not found")
+				return
+			}
+			if err != nil {
+				WriteError(w, http.StatusServiceUnavailable, CodeServiceUnavailable, "service unavailable")
+				return
+			}
+			if wait == 0 || status.State == "SUCCESS" || status.State == "FAILED" || !time.Now().Before(deadline) {
+				writeJSON(w, http.StatusOK, status)
+				return
+			}
+			until := deadline
+			if status.State == "PENDING" && status.Result != nil && status.Result.ExpiresAt != nil &&
+				status.Result.ExpiresAt.Before(until) {
+				until = *status.Result.ExpiresAt
+			}
+			if !waitForChange(r.Context(), wake, until) {
+				return
+			}
 		}
-		if err != nil {
-			WriteError(w, http.StatusServiceUnavailable, CodeServiceUnavailable, "service unavailable")
-			return
-		}
-		writeJSON(w, http.StatusOK, status)
 	})
 	me.HandleFunc("/api/me/pending-consumptions/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

@@ -2,12 +2,14 @@ const { request } = require('./request');
 
 function requestJson(path, options, session) {
   const opts = options || {};
-  return request({
+  const requestOptions = {
     path,
     method: opts.method || 'GET',
     data: opts.data,
     token: session ? session.access_token : undefined,
-  });
+  };
+  if (opts.timeout) requestOptions.timeout = opts.timeout;
+  return request(requestOptions);
 }
 
 function jsonOptions(method, body) {
@@ -39,9 +41,14 @@ const employeeApi = {
     const body = presentationId ? { presentation_id: presentationId } : undefined;
     return requestJson('/api/me/payment-token', jsonOptions('POST', body), session);
   },
-  paymentPresentation(session, presentationId) {
-    const query = presentationId ? '?id=' + encodeURIComponent(presentationId) : '';
-    return requestJson('/api/me/payment-presentation' + query, {}, session);
+  paymentPresentation(session, presentationId, waitSeconds) {
+    const params = [];
+    if (presentationId) params.push('id=' + encodeURIComponent(presentationId));
+    if (waitSeconds > 0) params.push('wait=' + waitSeconds);
+    const query = params.length ? '?' + params.join('&') : '';
+    // 长轮询会挂起最多 waitSeconds 秒，超时必须大于等待窗口（默认 15 秒不够）。
+    return requestJson('/api/me/payment-presentation' + query,
+      waitSeconds > 0 ? { timeout: 30000 } : {}, session);
   },
   decidePending(session, pendingId, decision) {
     return requestJson('/api/me/pending-consumptions/' + encodeURIComponent(pendingId) + '/' + decision,

@@ -42,7 +42,7 @@ HTTP 200 表示已得到业务结果，不能仅凭 HTTP 状态提示消费成�
 1. 客户端启动后发送心跳；官方 Linux Agent 后续每 10 秒发送一次。心跳响应的 `meal_periods` 是最新餐次时段配置（`code`、`name`、`start_time`、`end_time`、`enabled`），终端可据此实时更新本地就餐时段判断。
 2. 读取就餐码，调用扫码接口，处理成功、失败、重复触发或待确认。
 3. 收到待确认后由员工本人在手机确认；终端只负责显示和查询，没有确认扣款接口。
-4. 根据 `pending_id` 查询结果；官方 Agent 每 2 秒查询，直到 `status` 不再是 `PENDING`，显示最终结果。
+4. 根据 `pending_id` 查询结果；官方 Linux Agent 每 2 秒查询，直到 `status` 不再是 `PENDING`，显示最终结果。`GET /api/v1/terminal/pending/{pending_id}` 支持可选查询参数 `?wait=<秒>`（最大 20）：请求在员工确认、取消、到期或消费入口关闭时立即返回最终结果，超时则返回当前状态；ESP32 固件用保活连接每 400 ms 轮询，电脑类客户端可用长轮询把请求量降到每 20 秒一次。
 5. 重启后通过 recent 接口恢复未结束的请求；网络失败时保留查询目标，恢复连接后继续查询，不缓存扫码后自动补扣。
 
 ```sh
@@ -68,7 +68,7 @@ curl --fail-with-body "$SERVER_URL/api/v1/terminal/pending/recent" \
 | --- | --- |
 | `POST /api/v1/terminal/scan` | 单个消费结果 |
 | `POST /api/v1/terminal/heartbeat` | `{"status":"ok","meal_periods":[...]}`，附带最新餐次时段配置 |
-| `GET /api/v1/terminal/pending/{pending_id}` | 对应请求的当前结果 |
+| `GET /api/v1/terminal/pending/{pending_id}` | 对应请求的当前结果；可带 `?wait=<秒>`（最大 20）长轮询，最终状态出现时立即返回 |
 | `GET /api/v1/terminal/pending` | 最近两分钟内最新请求的结果，无请求时 404 |
 | `GET /api/v1/terminal/pending/recent` | `{"items":[...]}`，用于启动恢复 |
 | `GET /api/v1/terminal/events?after_id=0` | `{"items":[...]}`，本终端脱敏扫码事件 |

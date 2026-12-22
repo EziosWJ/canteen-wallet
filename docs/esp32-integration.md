@@ -152,10 +152,10 @@ Content-Type: application/json
 
 ## 5. 待确认结果查询
 
-扫码返回 `PENDING` 时，建议每 2 秒查询一次：
+扫码返回 `PENDING` 时，建议每 2 秒查询一次；也可以带 `?wait=<秒>`（最大 20）使用长轮询，员工确认、取消或到期时服务端立即返回最终结果，超时返回当前状态：
 
 ```http
-GET /api/v1/terminal/pending/pnd_0123456789abcdef0123456789abcdef
+GET /api/v1/terminal/pending/pnd_0123456789abcdef0123456789abcdef?wait=20
 Authorization: Bearer trm_替换为后台提供的完整key
 ```
 

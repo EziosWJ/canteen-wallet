@@ -117,7 +117,7 @@ Content-Type: application/json
 - 设备先判断 HTTP 状态码，再根据 JSON 的 `status` 处理；HTTP 200 不等于消费成功。
 - `SUCCESS`：记录金额和交易编号，绿灯 + 成功提示音；同一 `transaction_id` 或 `replayed` / `duplicate_trigger` 不重复播报。
 - `FAILED`：记录 `message`，红灯 + 失败提示音。
-- `PENDING`：记录 `pending_id` 和 `expires_at`，黄灯 + 待确认提示音，并每 2 秒查询 `GET /api/v1/terminal/pending/{pending_id}`；员工在手机确认后按最终 `SUCCESS` / `FAILED` 再播报一次。持续 10 分钟仍无最终结果时停止查询，并在日志中提示查看手机。
+- `PENDING`：记录 `pending_id` 和 `expires_at`，黄灯 + 待确认提示音，立即查询一次 `GET /api/v1/terminal/pending/{pending_id}`，之后约每 400 ms 复查；员工在手机确认后按最终 `SUCCESS` / `FAILED` 再播报一次。持续 10 分钟仍无最终结果时停止查询，并在日志中提示查看手机。
 - 断网、超时、HTTP 非 200、JSON 无法解析：红灯快闪 + “结果未确认”提示音；不显示“未扣款”，不自动重发或离线补扣。
 
 ### 心跳
@@ -139,6 +139,7 @@ Content-Type: application/json
 ### HTTPS 与超时
 
 - 支持 `http://` 和 `https://`；HTTPS 使用 ESP-IDF 内置 CA 证书包校验证书链和域名，应填写与证书 CN/SAN 一致的主机名，不要用 IP。
+- 扫码、心跳和待确认查询共用一个持久 HTTP(S) 连接：首次请求完成 TLS 握手后复用同一连接（心跳每 10 秒保活），不再每次扫码重新握手；WiFi 连上后关闭省电模式（`WIFI_PS_NONE`）以减少首包延迟。服务端地址变更后下次请求自动重建连接。
 - 当前配置未开启 `CONFIG_MBEDTLS_HAVE_TIME_DATE`，ESP-IDF 默认不校验证书有效期。
 - 扫码请求超时 10 秒，心跳超时 5 秒；扫码请求不自动重试。
 

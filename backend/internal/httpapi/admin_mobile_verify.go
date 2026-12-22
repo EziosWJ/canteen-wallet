@@ -41,7 +41,8 @@ func adminMobileVerifyRoutes(admin *http.ServeMux, service *terminal.Service) {
 			notFound(w, r)
 			return
 		}
-		result, err := service.PendingStatus(r.Context(), terminal.MobileVerifyID, id)
-		terminalResult(w, result, err)
+		// Same long-poll contract as the terminal endpoint: ?wait=<seconds>
+		// answers as soon as the employee confirms, cancels or the request expires.
+		servePendingWithWait(w, r, service, terminal.MobileVerifyID, id)
 	})
 }

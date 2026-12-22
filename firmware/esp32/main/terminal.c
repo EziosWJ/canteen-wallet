@@ -38,8 +38,9 @@
 #define TERMINAL_HEARTBEAT_INTERVAL_MS 10000
 #define TERMINAL_HEARTBEAT_RETRY_MS 5000
 
-/* 待确认请求：文档建议每 2 秒查询一次；服务端无最终结果时按超时放弃跟踪 */
-#define TERMINAL_PENDING_QUERY_INTERVAL_MS 2000
+/* 待确认请求：有新请求立即查询一次，等待确认期间每 400 ms 复查最终状态。
+ * 状态查询走保活连接，单次请求只有一次 RTT，不再有轮询间隙的握手开销。 */
+#define TERMINAL_PENDING_QUERY_INTERVAL_MS 400
 #define TERMINAL_PENDING_QUERY_TIMEOUT_MS 5000
 #define TERMINAL_PENDING_MAX_DURATION_US (10 * 60 * 1000 * 1000LL)
 
@@ -92,6 +93,15 @@ typedef struct {
     bool overflow;
 } http_resp_t;
 
+/* 扫码、心跳、待确认查询共用一条持久 HTTP(S) 连接：
+ * 首次请求完成 TCP+TLS 握手后，后续请求（含心跳）复用同一连接，
+ * 避免每次扫码都重新握手带来的数百毫秒到秒级延迟。
+ * 所有访问都在 s_http_lock 保护下串行进行。 */
+static SemaphoreHandle_t s_http_lock;
+static esp_http_client_handle_t s_http_client;
+static char s_http_client_base_url[TERMINAL_URL_MAX + 1];
+static http_resp_t s_http_resp;
+
 typedef struct {
     bool active;
     int64_t started_us;
@@ -104,6 +114,8 @@ static portMUX_TYPE s_txid_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static pending_item_t s_pending_items[TERMINAL_PENDING_MAX];
 static SemaphoreHandle_t s_pending_lock;
+/* 新登记待确认请求时唤醒查询任务，使其立即进行第一次查询 */
+static SemaphoreHandle_t s_pending_wake;
 
 /* 最近一次扫码事件快照：上报任务写、显示任务读 */
 static terminal_snapshot_t s_snapshot;
@@ -279,7 +291,18 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-/* 发送请求；perform 成功时 http_status 返回 HTTP 状态码 */
+/* 释放持久连接句柄；调用方必须持有 s_http_lock */
+static void http_client_reset_locked(void)
+{
+    if (s_http_client != NULL) {
+        esp_http_client_cleanup(s_http_client);
+        s_http_client = NULL;
+    }
+    s_http_client_base_url[0] = '\0';
+}
+
+/* 发送请求；perform 成功时 http_status 返回 HTTP 状态码。
+ * 所有请求复用同一条保活连接；服务端地址变化时重建句柄。 */
 static esp_err_t terminal_http_request(esp_http_client_method_t method, const char *path,
                                        const char *body, int timeout_ms, int *http_status,
                                        http_resp_t *resp)
@@ -309,36 +332,74 @@ static esp_err_t terminal_http_request(esp_http_client_method_t method, const ch
         *http_status = 0;
     }
 
-    esp_http_client_config_t config = {
-        .url = url,
-        .method = method,
-        .timeout_ms = timeout_ms,
-        .event_handler = http_event_handler,
-        .user_data = resp,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .disable_auto_redirect = true,
-    };
-
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == NULL) {
-        return ESP_ERR_NO_MEM;
+    if (s_http_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* 等锁上限比单次请求超时略长，避免某个任务断网超时时无限阻塞其他任务 */
+    if (xSemaphoreTake(s_http_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
     }
 
-    esp_err_t err = esp_http_client_set_header(client, "Authorization", auth);
+    if (s_http_client != NULL && strcmp(s_http_client_base_url, cfg.base_url) != 0) {
+        ESP_LOGI(TAG, "server address changed, recreating HTTP connection");
+        http_client_reset_locked();
+    }
+    if (s_http_client == NULL) {
+        esp_http_client_config_t config = {
+            .url = url,
+            .method = method,
+            .timeout_ms = timeout_ms,
+            .event_handler = http_event_handler,
+            .user_data = &s_http_resp,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .disable_auto_redirect = true,
+            /* 开启 TCP keepalive，及时发现被对端静默丢弃的连接 */
+            .keep_alive_enable = true,
+        };
+        s_http_client = esp_http_client_init(&config);
+        if (s_http_client == NULL) {
+            xSemaphoreGive(s_http_lock);
+            return ESP_ERR_NO_MEM;
+        }
+        snprintf(s_http_client_base_url, sizeof(s_http_client_base_url), "%s", cfg.base_url);
+    }
+
+    s_http_resp.len = 0;
+    s_http_resp.overflow = false;
+    s_http_resp.data[0] = '\0';
+
+    esp_err_t err = esp_http_client_set_url(s_http_client, url);
     if (err == ESP_OK) {
-        err = esp_http_client_set_header(client, "Content-Type", "application/json");
+        err = esp_http_client_set_method(s_http_client, method);
+    }
+    if (err == ESP_OK) {
+        err = esp_http_client_set_timeout_ms(s_http_client, timeout_ms);
+    }
+    if (err == ESP_OK) {
+        err = esp_http_client_set_header(s_http_client, "Authorization", auth);
+    }
+    if (err == ESP_OK) {
+        /* body 为 NULL 时清除上一请求的 POST 数据（set_post_field 同时移除 Content-Type） */
+        err = esp_http_client_set_post_field(s_http_client, body, body != NULL ? (int)strlen(body) : 0);
     }
     if (err == ESP_OK && body != NULL) {
-        err = esp_http_client_set_post_field(client, body, (int)strlen(body));
+        err = esp_http_client_set_header(s_http_client, "Content-Type", "application/json");
     }
     if (err == ESP_OK) {
-        err = esp_http_client_perform(client);
+        err = esp_http_client_perform(s_http_client);
     }
-    if (err == ESP_OK && http_status != NULL) {
-        *http_status = esp_http_client_get_status_code(client);
+    if (err == ESP_OK) {
+        if (http_status != NULL) {
+            *http_status = esp_http_client_get_status_code(s_http_client);
+        }
+        *resp = s_http_resp;
+    } else {
+        /* 连接可能已被对端关闭或中途断开：只关闭底层连接，下次请求会重新建连并握手。
+         * 不在这里自动重发，扫码 POST 的重发必须由业务层决定。 */
+        esp_http_client_close(s_http_client);
     }
 
-    esp_http_client_cleanup(client);
+    xSemaphoreGive(s_http_lock);
     return err;
 }
 
@@ -414,6 +475,11 @@ static void pending_track(const char *id)
     s_pending_items[slot].started_us = esp_timer_get_time();
     memcpy(s_pending_items[slot].id, id, len + 1);
     xSemaphoreGive(s_pending_lock);
+
+    /* 立即唤醒查询任务做第一次查询，不等轮询间隔 */
+    if (s_pending_wake != NULL) {
+        xSemaphoreGive(s_pending_wake);
+    }
 
     ESP_LOGI(TAG, "polling pending %s every %d ms", id, TERMINAL_PENDING_QUERY_INTERVAL_MS);
 }
@@ -506,14 +572,14 @@ static void terminal_pending_task(void *arg)
     char current[TERMINAL_PENDING_MAX][TERMINAL_PENDING_ID_MAX + 1];
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(TERMINAL_PENDING_QUERY_INTERVAL_MS));
-
         if (!wifi_prov_is_connected()) {
+            vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
         terminal_config_t cfg;
         terminal_config_get(&cfg);
         if (!terminal_config_is_complete(&cfg)) {
+            vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
 
@@ -539,6 +605,10 @@ static void terminal_pending_task(void *arg)
         for (int i = 0; i < count; i++) {
             pending_query(current[i]);
         }
+
+        /* 跟踪中的请求：短间隔复查；空闲：等新待确认请求唤醒，或每秒醒来重试 */
+        TickType_t wait_ticks = pdMS_TO_TICKS(count > 0 ? TERMINAL_PENDING_QUERY_INTERVAL_MS : 1000);
+        xSemaphoreTake(s_pending_wake, wait_ticks);
     }
 }
 
@@ -1003,6 +1073,20 @@ esp_err_t terminal_init(void)
     if (s_pending_lock == NULL) {
         s_pending_lock = xSemaphoreCreateMutex();
         if (s_pending_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (s_http_lock == NULL) {
+        s_http_lock = xSemaphoreCreateMutex();
+        if (s_http_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (s_pending_wake == NULL) {
+        s_pending_wake = xSemaphoreCreateBinary();
+        if (s_pending_wake == NULL) {
             return ESP_ERR_NO_MEM;
         }
     }

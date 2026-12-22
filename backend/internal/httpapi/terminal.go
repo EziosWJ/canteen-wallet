@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/EziosWJ/canteen-wallet/backend/internal/notify"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/terminal"
 )
 
@@ -98,13 +100,41 @@ func terminalRoutes(mux *http.ServeMux, service *terminal.Service) {
 					WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 					return
 				}
-				result, err := service.PendingStatus(r.Context(), id, strings.TrimPrefix(r.URL.Path, "/api/v1/terminal/pending/"))
-				terminalResult(w, result, err)
+				pendingID := strings.TrimPrefix(r.URL.Path, "/api/v1/terminal/pending/")
+				servePendingWithWait(w, r, service, id, pendingID)
 				return
 			}
 			notFound(w, r)
 		}
 	})
+}
+
+// servePendingWithWait answers GET /api/v1/terminal/pending/{id}. With
+// ?wait=<seconds> it holds the request until the pending request reaches a
+// final result (employee confirm, cancel, expiry or entrance close) instead of
+// making the terminal poll every couple of seconds.
+func servePendingWithWait(w http.ResponseWriter, r *http.Request, service *terminal.Service, terminalID, pendingID string) {
+	wait := parsePollWait(r)
+	deadline := time.Now().Add(wait)
+	for {
+		wake := notify.Subscribe()
+		result, err := service.PendingStatus(r.Context(), terminalID, pendingID)
+		if err != nil {
+			terminalResult(w, result, err)
+			return
+		}
+		if wait == 0 || result.Status != "PENDING" || !time.Now().Before(deadline) {
+			terminalResult(w, result, nil)
+			return
+		}
+		until := deadline
+		if result.ExpiresAt != nil && result.ExpiresAt.Before(until) {
+			until = *result.ExpiresAt
+		}
+		if !waitForChange(r.Context(), wake, until) {
+			return
+		}
+	}
 }
 
 func methodPost(w http.ResponseWriter) {

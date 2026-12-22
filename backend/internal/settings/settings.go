@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/EziosWJ/canteen-wallet/backend/internal/notify"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/store"
 )
 
@@ -98,6 +99,9 @@ func (s *Service) Update(ctx context.Context, actorID int64, next Modes) (Modes,
 	if err := tx.Commit(); err != nil {
 		return Modes{}, err
 	}
+	// Turning the payment-code entrance off finishes waiting pending requests
+	// and their presentations; wake any long-polling terminal or phone page.
+	notify.Changed()
 	return next, nil
 }
 

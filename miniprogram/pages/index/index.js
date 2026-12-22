@@ -8,7 +8,8 @@ const helpers = require('../../utils/employee-helpers');
 
 const AVATAR_FALLBACK = '/assets/ui/default-avatar.png';
 const PAY_TICK_MS = 1000;
-const STATUS_SYNC_MS = 2000;
+/** 状态查询使用服务端长轮询（?wait=秒），状态变化立即返回，超时后自动续上。 */
+const PRESENTATION_WAIT_SECONDS = 20;
 const SESSION_CHECK_MS = 30000;
 
 function randomHex32() {
@@ -117,7 +118,7 @@ Page({
     this.pay = {
       active: false, token: null, presentationId: '', status: null, offsetMs: 0,
       message: '', closed: false, deciding: false, issueBusy: false, statusBusy: false,
-      retryAt: 0, lastStatusAt: 0, flowVersion: 0, initialized: false,
+      retryAt: 0, nextSyncAt: 0, flowVersion: 0, initialized: false,
       ticker: null, drawnToken: '',
     };
     this.ss = {
@@ -572,7 +573,7 @@ Page({
     p.issueBusy = false;
     p.statusBusy = false;
     p.retryAt = 0;
-    p.lastStatusAt = 0;
+    p.nextSyncAt = 0;
     p.flowVersion = 0;
     p.initialized = false;
     p.token = null;
@@ -601,7 +602,10 @@ Page({
     this.renderPayment();
     this.payStartTicker();
     const state = p.status && p.status.state;
-    if (state !== 'SUCCESS' && state !== 'FAILED') this.syncPayStatus();
+    if (state !== 'SUCCESS' && state !== 'FAILED') {
+      p.nextSyncAt = 0;
+      this.syncPayStatus();
+    }
   },
 
   payPause() {
@@ -638,7 +642,7 @@ Page({
       const state = p.status && p.status.state;
       const final = state === 'SUCCESS' || state === 'FAILED';
       if (!final) {
-        if (now - p.lastStatusAt >= STATUS_SYNC_MS) this.syncPayStatus();
+        if (now >= p.nextSyncAt) this.syncPayStatus();
         if (p.initialized && (!p.status || state === 'WAITING')) {
           const tokenRefresh = p.token ? parseDate(p.token.refresh_after) : null;
           const target = tokenRefresh ? tokenRefresh.getTime() - p.offsetMs : 0;
@@ -653,7 +657,10 @@ Page({
 
   applyPayment(nextToken, nextId, nextStatus, nextOffset, persist) {
     const p = this.pay;
-    if (nextId !== p.presentationId) p.flowVersion += 1;
+    if (nextId !== p.presentationId) {
+      p.flowVersion += 1;
+      p.nextSyncAt = 0;
+    }
     p.token = nextToken;
     p.presentationId = nextId;
     p.status = nextStatus;
@@ -714,10 +721,11 @@ Page({
     if (!session || p.statusBusy || !p.active || !this.visible) return;
     if (p.issueBusy && !p.token) return;
     p.statusBusy = true;
-    p.lastStatusAt = Date.now();
+    const startedAt = Date.now();
+    let failed = false;
     const requestedId = p.presentationId;
     const requestedVersion = p.flowVersion;
-    employeeApi.paymentPresentation(session).then(current => {
+    employeeApi.paymentPresentation(session, undefined, PRESENTATION_WAIT_SECONDS).then(current => {
       if (!p.active || requestedVersion !== p.flowVersion) return;
       const serverTime = parseDate(current.server_time);
       const nextOffset = serverTime ? serverTime.getTime() - Date.now() : p.offsetMs;
@@ -730,6 +738,7 @@ Page({
       }
       this.renderPayment();
     }).catch(error => {
+      failed = true;
       if (!p.active) return;
       if (unauthorized(error)) { this.expireSession(session); return; }
       if (error && error.status === 404) {
@@ -746,6 +755,18 @@ Page({
     }).then(() => {
       p.initialized = true;
       p.statusBusy = false;
+      const state = p.status && p.status.state;
+      if (state === 'SUCCESS' || state === 'FAILED' || p.closed) {
+        p.nextSyncAt = Number.MAX_SAFE_INTEGER;
+      } else if (failed) {
+        p.nextSyncAt = Date.now() + 2000;
+      } else if (Date.now() - startedAt >= 1500) {
+        // 长轮询到点（或旧服务端按 2 秒节奏返回）：立即续上下一次等待
+        p.nextSyncAt = 0;
+      } else {
+        // 状态刚变化，或服务端不支持长轮询：短暂退避，避免紧循环
+        p.nextSyncAt = Date.now() + 800;
+      }
     });
   },
 
@@ -856,6 +877,7 @@ Page({
     const nextId = 'prs_' + randomHex32();
     p.message = '';
     p.retryAt = 0;
+    p.nextSyncAt = 0;
     this.applyPayment(null, nextId, null, p.offsetMs);
     this.issuePayment(nextId);
   },
@@ -896,6 +918,7 @@ Page({
     p.closed = false;
     p.initialized = true;
     p.active = true;
+    p.nextSyncAt = 0;
     this.payStartTicker();
     this.syncPayStatus();
   },

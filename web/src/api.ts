@@ -274,9 +274,12 @@ export const api = {
       method: 'POST', ...(presentationId ? { body: JSON.stringify({ presentation_id: presentationId }) } : {}),
     }, session);
   },
-  paymentPresentation(session: Session, presentationId?: string) {
-    const query = presentationId ? `?id=${encodeURIComponent(presentationId)}` : '';
-    return request<PaymentPresentation>(`/api/me/payment-presentation${query}`, {}, session);
+  paymentPresentation(session: Session, presentationId?: string, waitSeconds?: number) {
+    const params = new URLSearchParams();
+    if (presentationId) params.set('id', presentationId);
+    if (waitSeconds && waitSeconds > 0) params.set('wait', String(waitSeconds));
+    const query = params.toString();
+    return request<PaymentPresentation>(`/api/me/payment-presentation${query ? `?${query}` : ''}`, {}, session);
   },
   decidePending(session: Session, pendingId: string, decision: 'confirm' | 'cancel') {
     return request<ConsumptionResult>(`/api/me/pending-consumptions/${encodeURIComponent(pendingId)}/${decision}`, { method: 'POST' }, session);

@@ -5,6 +5,8 @@ const STORAGE_KEY = 'canteen-admin-session';
 // 就餐码由服务端签发：pmt_ 前缀加 43 位 URL 安全的随机字符。
 const TOKEN_PATTERN = /^pmt_[A-Za-z0-9_-]{43}$/;
 const POLL_INTERVAL = 2000;
+// 待确认结果使用服务端长轮询（?wait=秒）：员工确认/取消/到期时立即返回。
+const PENDING_WAIT_SECONDS = 20;
 
 function readSession() {
   try {
@@ -423,15 +425,24 @@ Page({
     if (this.data.scanState !== 'pending' || !this.data.pendingId) return;
     this.pollBusy = true;
     const pendingId = this.data.pendingId;
+    const startedAt = Date.now();
     request({
-      path: '/api/admin/mobile-verify/pending/' + encodeURIComponent(pendingId),
+      path: '/api/admin/mobile-verify/pending/' + encodeURIComponent(pendingId) +
+        '?wait=' + PENDING_WAIT_SECONDS,
       method: 'GET',
       token: this.session.access_token,
+      // 长轮询最多挂起 PENDING_WAIT_SECONDS 秒，默认 15 秒超时必须放宽。
+      timeout: 30000,
     }).then(
       result => {
         this.pollBusy = false;
         if (this.data.scanState !== 'pending' || this.data.pendingId !== pendingId) return;
         this.handleResult(result, true);
+        if (result && result.status === 'PENDING' && Date.now() - startedAt >= 1500 &&
+          this.visible && this.data.scanState === 'pending' && !this.data.pollError) {
+          // 长轮询等待窗口到点且仍在待确认：立即续上下一轮，不等定时器
+          this.pollPending();
+        }
       },
       error => {
         this.pollBusy = false;

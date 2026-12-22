@@ -112,7 +112,7 @@ func (s *Service) SelfServiceSession(ctx context.Context, principal employees.Pr
 	if err != nil {
 		return SelfServicePreview{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitNotify(tx); err != nil {
 		return SelfServicePreview{}, err
 	}
 	return preview, nil

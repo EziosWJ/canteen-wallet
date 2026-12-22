@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/EziosWJ/canteen-wallet/backend/internal/employees"
+	"github.com/EziosWJ/canteen-wallet/backend/internal/notify"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/settings"
 )
 
@@ -235,6 +236,9 @@ func (s *Service) Issue(ctx context.Context, principal employees.Principal, pres
 	if err := tx.Commit(); err != nil {
 		return Token{}, err
 	}
+	// A new presentation can supersede the previous one for this session, which
+	// changes what a long-polling payment page would read.
+	notify.Changed()
 	return Token{Value: value, PresentationID: presentationID, ServerTime: time.Now().UTC(), RefreshAfter: now.Add(refreshInterval), ExpiresAt: now.Add(validWindow)}, nil
 }
 

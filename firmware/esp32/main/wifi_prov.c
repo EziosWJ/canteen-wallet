@@ -586,6 +586,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         if (s_reconnect_timer != NULL) {
             esp_timer_stop(s_reconnect_timer);
         }
+        /* 终端为固定供电设备：关闭 WiFi 省电（默认 MIN_MODEM 会在空闲后
+         * 给下行首包增加几十到几百毫秒延迟），让扫码请求尽快收到响应。 */
+        esp_wifi_set_ps(WIFI_PS_NONE);
         ESP_LOGI(TAG, "STA got IP " IPSTR, IP2STR(&event->ip_info.ip));
         if (s_state == ST_CONNECTING || s_state == ST_RUNNING) {
             status_led_set_mode(STATUS_LED_CONNECTED);

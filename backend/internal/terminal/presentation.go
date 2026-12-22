@@ -216,7 +216,7 @@ func (s *Service) decideEmployee(ctx context.Context, principal employees.Princi
 		if err != nil {
 			return Result{}, err
 		}
-		return result, tx.Commit()
+		return result, s.commitNotify(tx)
 	}
 	if !confirm {
 		if err := s.finalizePending(ctx, tx, pending, "CANCELLED"); err != nil {
@@ -226,7 +226,7 @@ func (s *Service) decideEmployee(ctx context.Context, principal employees.Princi
 		if err != nil {
 			return Result{}, err
 		}
-		return result, tx.Commit()
+		return result, s.commitNotify(tx)
 	}
 	var employeeStatus, accountStatus string
 	var mustChange, sessionExpiry int64
@@ -252,7 +252,7 @@ func (s *Service) decideEmployee(ctx context.Context, principal employees.Princi
 		if err != nil {
 			return Result{}, err
 		}
-		return result, tx.Commit()
+		return result, s.commitNotify(tx)
 	}
 	// Defensive re-check: turning the payment-code entrance off already finishes
 	// waiting confirmations, but a request that reaches this point while the
@@ -267,7 +267,7 @@ func (s *Service) decideEmployee(ctx context.Context, principal employees.Princi
 		if err != nil {
 			return Result{}, err
 		}
-		return result, tx.Commit()
+		return result, s.commitNotify(tx)
 	}
 	record := paymenttokens.Record{ID: pending.TokenID, EmployeeID: pending.EmployeeID, AccountID: pending.AccountID, PresentationID: pending.PresentationID}
 	result, err := s.applyConsumption(ctx, tx, record, pending.TerminalID, pending.MealCode, pending.MealName, pending.Date, pending.Amount)
@@ -283,12 +283,12 @@ func (s *Service) decideEmployee(ctx context.Context, principal employees.Princi
 		if err != nil {
 			return Result{}, err
 		}
-		return result, tx.Commit()
+		return result, s.commitNotify(tx)
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	return result, tx.Commit()
+	return result, s.commitNotify(tx)
 }
 
 func pendingRecordWithState(p pendingRecord, state, code string) pendingRecord {

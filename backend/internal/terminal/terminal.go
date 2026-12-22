@@ -15,6 +15,7 @@ import (
 
 	"github.com/EziosWJ/canteen-wallet/backend/internal/ledger"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/meals"
+	"github.com/EziosWJ/canteen-wallet/backend/internal/notify"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/paymenttokens"
 	"github.com/EziosWJ/canteen-wallet/backend/internal/settings"
 )
@@ -509,7 +510,21 @@ func (s *Service) commitScan(ctx context.Context, tx *sql.Tx, meta scanContext, 
 	if err != nil {
 		return Result{}, err
 	}
-	return result, tx.Commit()
+	if err := s.commitNotify(tx); err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+// commitNotify commits a mutating transaction and wakes long-poll waiters so
+// they re-read the new state immediately. Read-only paths must keep using
+// tx.Commit directly: waking their own fresh subscription would spin.
+func (s *Service) commitNotify(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	notify.Changed()
+	return nil
 }
 
 func (s *Service) Events(ctx context.Context, terminalID string, afterID int64) ([]Event, error) {
